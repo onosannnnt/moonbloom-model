@@ -1,0 +1,663 @@
+{
+  "skill_metadata": {
+    "RV": [
+      {
+        "id": "RV_ATK_S_T1",
+        "name": "Crimson Strike",
+        "type": "Atk",
+        "target": "Single",
+        "tier": 1,
+        "cost": { "mp": 15, "hp_current_cost_pct": 0.1 },
+        "stats": { "acc": 0.95, "crit_rate": 0.15, "crit_dmg": 1.5 },
+        "effect": { "base_damage": 300 }
+      },
+      {
+        "id": "RV_ATK_S_T2",
+        "name": "Reckless Lunge",
+        "type": "Atk",
+        "target": "Single",
+        "tier": 2,
+        "cost": { "mp": 35 },
+        "stats": { "acc": 0.9, "crit_rate": 0.2, "crit_dmg": 1.5 },
+        "effect": {
+          "base_damage": 500,
+          "debuff_self": { "dmg_received_mult": 1.5, "duration": 1 }
+        }
+      },
+      {
+        "id": "RV_ATK_S_T3",
+        "name": "Death's Door",
+        "type": "Atk",
+        "target": "Single",
+        "tier": 3,
+        "cost": { "mp": 80 },
+        "stats": { "acc": 0.85, "crit_rate": 0.25, "crit_dmg": 1.5 },
+        "effect": {
+          "base_damage": 600,
+          "conditional_bonus": 1400,
+          "condition": "self_hp_pct < 0.30"
+        }
+      },
+      {
+        "id": "RV_ATK_M_T1",
+        "name": "Ember Seeds",
+        "type": "Atk",
+        "target": "Multiple",
+        "tier": 1,
+        "cost": { "mp": 20 },
+        "stats": { "acc": 0.95, "crit_rate": 0.1, "crit_dmg": 1.5 },
+        "effect": {
+          "base_damage": 120,
+          "recoil_chance": 0.2,
+          "recoil_damage": 50
+        }
+      },
+      {
+        "id": "RV_ATK_M_T2",
+        "name": "Wildfire Dance",
+        "type": "Atk",
+        "target": "Multiple",
+        "tier": 2,
+        "cost": { "mp": 45 },
+        "stats": { "acc": 0.9, "crit_rate": 0.15, "crit_dmg": 1.5 },
+        "effect": {
+          "base_damage": 250,
+          "dot_self": { "hp_drain_flat": 50, "duration": 2 }
+        }
+      },
+      {
+        "id": "RV_ATK_M_T3",
+        "name": "Volcanic Eruption",
+        "type": "Atk",
+        "target": "Multiple",
+        "tier": 3,
+        "cost": { "mp": 90 },
+        "stats": { "acc": 0.8, "crit_rate": 0.2, "crit_dmg": 1.5 },
+        "effect": {
+          "base_damage": 400,
+          "conditional_bonus": 800,
+          "condition": "self_hp_pct < 0.30",
+          "stun_self": 1
+        }
+      },
+      {
+        "id": "RV_BUF_S_T1",
+        "name": "Blood Pact",
+        "type": "Buff",
+        "target": "Single",
+        "tier": 1,
+        "cost": { "mp": 0, "hp_max_cost_pct": 0.2 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": { "buff_atk_flat": 300, "duration": 3 }
+      },
+      {
+        "id": "RV_BUF_S_T2",
+        "name": "Last Stand",
+        "type": "Buff",
+        "target": "Single",
+        "tier": 2,
+        "cost": { "mp": 20 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "status": "Invulnerable",
+          "duration": 1,
+          "post_effect": { "hp_set": 1 }
+        }
+      },
+      {
+        "id": "RV_BUF_M_T1",
+        "name": "Frenzy Spores",
+        "type": "Buff",
+        "target": "Multiple",
+        "tier": 1,
+        "cost": { "mp": 20 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "buff_atk_flat": 150,
+          "debuff_dmg_taken_flat": 50,
+          "duration": 2
+        }
+      },
+      {
+        "id": "RV_BUF_M_T2",
+        "name": "Boiling Blood",
+        "type": "Buff",
+        "target": "Multiple",
+        "tier": 2,
+        "cost": { "mp": 40 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "buff_atk_mult": 0.5,
+          "status_block": "Heal",
+          "duration": 2
+        }
+      },
+      {
+        "id": "RV_DEB_S_T1",
+        "name": "Mark of Prey",
+        "type": "Debuff",
+        "target": "Single",
+        "tier": 1,
+        "cost": { "mp": 15 },
+        "stats": { "acc": 0.95, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": { "debuff_dmg_taken_flat": 100, "force_taunt": true }
+      },
+      {
+        "id": "RV_DEB_S_T2",
+        "name": "Life Link",
+        "type": "Debuff",
+        "target": "Single",
+        "tier": 2,
+        "cost": { "mp": 30 },
+        "stats": { "acc": 0.9, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": { "damage_share_pct": 0.5 }
+      },
+      {
+        "id": "RV_DEB_M_T1",
+        "name": "Intimidate",
+        "type": "Debuff",
+        "target": "Multiple",
+        "tier": 1,
+        "cost": { "mp": 20 },
+        "stats": { "acc": 0.9, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": { "debuff_atk_flat": 100, "force_taunt": true }
+      },
+      {
+        "id": "RV_DEB_M_T2",
+        "name": "Scorched Earth",
+        "type": "Debuff",
+        "target": "Multiple",
+        "tier": 2,
+        "cost": { "mp": 0, "hp_current_cost_pct": 0.3 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "speed_set": 0,
+          "debuff_dmg_taken_flat": 200,
+          "duration": 1
+        }
+      },
+      {
+        "id": "RV_HEAL_S_T1",
+        "name": "Vampiric Bite",
+        "type": "Heal/Def",
+        "target": "Single",
+        "tier": 1,
+        "cost": { "mp": 15 },
+        "stats": { "acc": 0.95, "crit_rate": 0.1, "crit_dmg": 1.5 },
+        "effect": { "base_damage": 150, "lifesteal_pct": 1.0 }
+      },
+      {
+        "id": "RV_HEAL_S_T2",
+        "name": "Desperate Prayer",
+        "type": "Heal/Def",
+        "target": "Single",
+        "tier": 2,
+        "cost": { "mp": 25 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": { "heal_flat": 800, "condition": "target_hp_pct < 0.30" }
+      },
+      {
+        "id": "RV_HEAL_M_T1",
+        "name": "Siphon Aura",
+        "type": "Heal/Def",
+        "target": "Multiple",
+        "tier": 1,
+        "cost": { "mp": 20, "hp_current_cost_pct": 0.2 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": { "heal_flat": 300 }
+      },
+      {
+        "id": "RV_HEAL_M_T2",
+        "name": "Phoenix Ash",
+        "type": "Heal/Def",
+        "target": "Multiple",
+        "tier": 2,
+        "cost": { "mp": 50 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "resurrect": true,
+          "heal_pct": 1.0,
+          "sacrifice_caster": true
+        }
+      }
+    ],
+    "EL": [
+      {
+        "id": "EL_ATK_S_T1",
+        "name": "Vine Whip",
+        "type": "Atk",
+        "target": "Single",
+        "tier": 1,
+        "cost": { "mp": 15 },
+        "stats": { "acc": 0.95, "crit_rate": 0.05, "crit_dmg": 1.5 },
+        "effect": {
+          "base_damage": 150,
+          "gain_stack": { "type": "Frenzy", "count": 1, "on_hit": true }
+        }
+      },
+      {
+        "id": "EL_ATK_S_T2",
+        "name": "Thorn Pierce",
+        "type": "Atk",
+        "target": "Single",
+        "tier": 2,
+        "cost": { "mp": 40 },
+        "stats": { "acc": 0.9, "crit_rate": 0.1, "crit_dmg": 1.5 },
+        "effect": {
+          "base_damage": 300,
+          "gain_stack": { "type": "Frenzy", "count": 2, "on_kill": true }
+        }
+      },
+      {
+        "id": "EL_ATK_S_T3",
+        "name": "Carnivorous Bite",
+        "type": "Atk",
+        "target": "Single",
+        "tier": 3,
+        "cost": { "mp": 85 },
+        "stats": { "acc": 0.85, "crit_rate": 0.15, "crit_dmg": 1.5 },
+        "effect": {
+          "base_damage": 300,
+          "consume_stack": "Frenzy",
+          "damage_per_stack": 300,
+          "max_stack_calc": 6
+        }
+      },
+      {
+        "id": "EL_ATK_M_T1",
+        "name": "Seed Gatling",
+        "type": "Atk",
+        "target": "Multiple",
+        "tier": 1,
+        "cost": { "mp": 20 },
+        "stats": { "acc": 0.95, "crit_rate": 0.05, "crit_dmg": 1.5 },
+        "effect": {
+          "base_damage": 100,
+          "gain_stack": { "type": "Frenzy", "count": 1 }
+        }
+      },
+      {
+        "id": "EL_ATK_M_T2",
+        "name": "Chain Bloom",
+        "type": "Atk",
+        "target": "Multiple",
+        "tier": 2,
+        "cost": { "mp": 45 },
+        "stats": { "acc": 0.9, "crit_rate": 0.1, "crit_dmg": 1.5 },
+        "effect": { "base_damage": 200, "proc_on_kill": "repeat_once" }
+      },
+      {
+        "id": "EL_ATK_M_T3",
+        "name": "Forest Wrath",
+        "type": "Atk",
+        "target": "Multiple",
+        "tier": 3,
+        "cost": { "mp": 90 },
+        "stats": { "acc": 0.85, "crit_rate": 0.15, "crit_dmg": 1.5 },
+        "effect": {
+          "base_damage": 200,
+          "consume_stack": "Frenzy",
+          "damage_per_stack": 150
+        }
+      },
+      {
+        "id": "EL_BUF_S_T1",
+        "name": "Sprout",
+        "type": "Buff",
+        "target": "Single",
+        "tier": 1,
+        "cost": { "mp": 0 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "gain_stack": { "type": "Frenzy", "count": 2 },
+          "regen_mp": 20
+        }
+      },
+      {
+        "id": "EL_BUF_S_T2",
+        "name": "Photosynthesis",
+        "type": "Buff",
+        "target": "Single",
+        "tier": 2,
+        "cost": { "mp": 30 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": { "gain_stack_per_debuff": { "type": "Frenzy", "count": 2 } }
+      },
+      {
+        "id": "EL_BUF_M_T1",
+        "name": "Spreading Roots",
+        "type": "Buff",
+        "target": "Multiple",
+        "tier": 1,
+        "cost": { "mp": 20 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": { "heal_on_kill": 100, "duration": 3 }
+      },
+      {
+        "id": "EL_BUF_M_T2",
+        "name": "Jungle Resonance",
+        "type": "Buff",
+        "target": "Multiple",
+        "tier": 2,
+        "cost": { "mp": 45 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "buff_atk_per_stack": { "type": "Growth", "val": 50 },
+          "duration": 2
+        }
+      },
+      {
+        "id": "EL_DEB_S_T1",
+        "name": "Acid Sap",
+        "type": "Debuff",
+        "target": "Single",
+        "tier": 1,
+        "cost": { "mp": 15 },
+        "stats": { "acc": 0.95, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "debuff_dmg_taken_flat": 50,
+          "gain_stack_on_target_death": { "type": "Frenzy", "count": 3 }
+        }
+      },
+      {
+        "id": "EL_DEB_S_T2",
+        "name": "Tangle Weed",
+        "type": "Debuff",
+        "target": "Single",
+        "tier": 2,
+        "cost": { "mp": 35 },
+        "stats": { "acc": 0.9, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "debuff_speed_mult": 0.5,
+          "gain_stack": { "type": "Growth", "count": 2 }
+        }
+      },
+      {
+        "id": "EL_DEB_M_T1",
+        "name": "Pollen Cloud",
+        "type": "Debuff",
+        "target": "Multiple",
+        "tier": 1,
+        "cost": { "mp": 20 },
+        "stats": { "acc": 0.9, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "debuff_acc_flat": 0.2,
+          "gain_stack": { "type": "Growth", "count": 1 }
+        }
+      },
+      {
+        "id": "EL_DEB_M_T2",
+        "name": "Overgrowth",
+        "type": "Debuff",
+        "target": "Multiple",
+        "tier": 2,
+        "cost": { "mp": 50 },
+        "stats": { "acc": 0.85, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": { "purge_buffs": true, "gain_stack_per_purge": 1 }
+      },
+      {
+        "id": "EL_HEAL_S_T1",
+        "name": "Morning Dew",
+        "type": "Heal/Def",
+        "target": "Single",
+        "tier": 1,
+        "cost": { "mp": 15 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "heal_flat": 200,
+          "gain_stack": { "type": "Growth", "count": 1 }
+        }
+      },
+      {
+        "id": "EL_HEAL_S_T2",
+        "name": "Blooming Save",
+        "type": "Heal/Def",
+        "target": "Single",
+        "tier": 2,
+        "cost": { "mp": 35 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "heal_flat": 400,
+          "conditional_heal": 800,
+          "condition": "target_hp_pct < 0.30",
+          "gain_stack": 2
+        }
+      },
+      {
+        "id": "EL_HEAL_M_T1",
+        "name": "Gentle Rain",
+        "type": "Heal/Def",
+        "target": "Multiple",
+        "tier": 1,
+        "cost": { "mp": 25 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": {
+          "heal_flat": 150,
+          "gain_stack": { "type": "Growth", "count": 1 }
+        }
+      },
+      {
+        "id": "EL_HEAL_M_T2",
+        "name": "Cycle of Life",
+        "type": "Heal/Def",
+        "target": "Multiple",
+        "tier": 2,
+        "cost": { "mp": 60 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "effect": { "heal_flat": 350, "gain_stack_per_ally_healed": 1 }
+      }
+    ],
+    "CE": [
+      {
+        "id": "CE_ATK_S_T1",
+        "name": "Nature's Strike",
+        "type": "Atk",
+        "target": "Single",
+        "tier": 1,
+        "cost": { "mp": 15 },
+        "stats": { "acc": 0.95, "crit_rate": 0.05, "crit_dmg": 1.5 },
+        "base_effect": { "base_damage": 150 },
+        "weather_bonus": { "trigger": "Sunny", "extra_hit": 150 }
+      },
+      {
+        "id": "CE_ATK_S_T2",
+        "name": "Elemental Slash",
+        "type": "Atk",
+        "target": "Single",
+        "tier": 2,
+        "cost": { "mp": 40 },
+        "stats": { "acc": 0.95, "crit_rate": 0.1, "crit_dmg": 1.5 },
+        "base_effect": { "base_damage": 350 },
+        "weather_bonus": {
+          "trigger": "Sunny",
+          "ignore_armor": true,
+          "extra_damage": 250
+        }
+      },
+      {
+        "id": "CE_ATK_S_T3",
+        "name": "Aspect of Wild",
+        "type": "Atk",
+        "target": "Single",
+        "tier": 3,
+        "cost": { "mp": 85 },
+        "stats": { "acc": 0.9, "crit_rate": 0.15, "crit_dmg": 1.5 },
+        "base_effect": { "base_damage": 600 },
+        "weather_bonus": { "trigger": "Sunny", "extra_damage": 1200 }
+      },
+      {
+        "id": "CE_ATK_M_T1",
+        "name": "Weather Burst",
+        "type": "Atk",
+        "target": "Multiple",
+        "tier": 1,
+        "cost": { "mp": 20 },
+        "stats": { "acc": 0.95, "crit_rate": 0.05, "crit_dmg": 1.5 },
+        "base_effect": { "base_damage": 100 },
+        "weather_bonus": { "trigger": "Sunny", "extra_damage": 80 }
+      },
+      {
+        "id": "CE_ATK_M_T2",
+        "name": "Seasonal Storm",
+        "type": "Atk",
+        "target": "Multiple",
+        "tier": 2,
+        "cost": { "mp": 45 },
+        "stats": { "acc": 0.9, "crit_rate": 0.1, "crit_dmg": 1.5 },
+        "base_effect": { "base_damage": 200 },
+        "weather_bonus": { "trigger": "Sunny", "extra_damage": 150 }
+      },
+      {
+        "id": "CE_ATK_M_T3",
+        "name": "Sky Wrath",
+        "type": "Atk",
+        "target": "Multiple",
+        "tier": 3,
+        "cost": { "mp": 90 },
+        "stats": { "acc": 0.9, "crit_rate": 0.15, "crit_dmg": 1.5 },
+        "base_effect": { "base_damage": 350 },
+        "weather_bonus": { "trigger": "Sunny", "extra_damage": 600 }
+      },
+      {
+        "id": "CE_BUF_S_T1",
+        "name": "Weaver's Stance",
+        "type": "Buff",
+        "target": "Single",
+        "tier": 1,
+        "cost": { "mp": 10 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "base_effect": { "buff_atk_flat": 100 },
+        "weather_bonus": { "trigger": "Autumn", "ignore_enemy_buffs": true }
+      },
+      {
+        "id": "CE_BUF_S_T2",
+        "name": "Focused Mind",
+        "type": "Buff",
+        "target": "Single",
+        "tier": 2,
+        "cost": { "mp": 35 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "base_effect": { "shield_flat": 300 },
+        "weather_bonus": {
+          "trigger": "Autumn",
+          "status_resist_pct": 1.0,
+          "duration": 1
+        }
+      },
+      {
+        "id": "CE_BUF_M_T1",
+        "name": "Grove Aura",
+        "type": "Buff",
+        "target": "Multiple",
+        "tier": 1,
+        "cost": { "mp": 20 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "base_effect": { "buff_atk_flat": 50 },
+        "weather_bonus": {
+          "trigger": "Autumn",
+          "block_enemy_crit": true,
+          "duration": 1
+        }
+      },
+      {
+        "id": "CE_BUF_M_T2",
+        "name": "Harmonic Pulse",
+        "type": "Buff",
+        "target": "Multiple",
+        "tier": 2,
+        "cost": { "mp": 50 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "base_effect": { "debuff_resist": true, "duration": 1 },
+        "weather_bonus": { "trigger": "Autumn", "speed_buff_mult": 0.5 }
+      },
+      {
+        "id": "CE_DEB_S_T1",
+        "name": "Tangleweed",
+        "type": "Debuff",
+        "target": "Single",
+        "tier": 1,
+        "cost": { "mp": 15 },
+        "stats": { "acc": 0.95, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "base_effect": { "debuff_speed_mult": 0.3 },
+        "weather_bonus": { "trigger": "Autumn", "debuff_dmg_taken_flat": 50 }
+      },
+      {
+        "id": "CE_DEB_S_T2",
+        "name": "Barren Curse",
+        "type": "Debuff",
+        "target": "Single",
+        "tier": 2,
+        "cost": { "mp": 35 },
+        "stats": { "acc": 0.9, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "base_effect": { "debuff_atk_flat": 150 },
+        "weather_bonus": { "trigger": "Autumn", "purge_buffs": true }
+      },
+      {
+        "id": "CE_DEB_M_T1",
+        "name": "Spore Cloud",
+        "type": "Debuff",
+        "target": "Multiple",
+        "tier": 1,
+        "cost": { "mp": 20 },
+        "stats": { "acc": 0.9, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "base_effect": { "debuff_atk_flat": 100 },
+        "weather_bonus": { "trigger": "Autumn", "sleep_chance": 0.2 }
+      },
+      {
+        "id": "CE_DEB_M_T2",
+        "name": "Decay Field",
+        "type": "Debuff",
+        "target": "Multiple",
+        "tier": 2,
+        "cost": { "mp": 45 },
+        "stats": { "acc": 0.9, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "base_effect": { "debuff_dmg_taken_flat": 100 },
+        "weather_bonus": { "trigger": "Autumn", "reduce_max_hp_pct": 0.1 }
+      },
+      {
+        "id": "CE_HEAL_S_T1",
+        "name": "Morning Dew",
+        "type": "Heal/Def",
+        "target": "Single",
+        "tier": 1,
+        "cost": { "mp": 15 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "base_effect": { "heal_flat": 200 },
+        "weather_bonus": { "trigger": "Rainy", "extra_heal_flat": 200 }
+      },
+      {
+        "id": "CE_HEAL_S_T2",
+        "name": "Deep Roots",
+        "type": "Heal/Def",
+        "target": "Single",
+        "tier": 2,
+        "cost": { "mp": 40 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "base_effect": { "heal_flat": 500 },
+        "weather_bonus": { "trigger": "Rainy", "extra_heal_flat": 400 }
+      },
+      {
+        "id": "CE_HEAL_M_T1",
+        "name": "Gentle Breeze",
+        "type": "Heal/Def",
+        "target": "Multiple",
+        "tier": 1,
+        "cost": { "mp": 25 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "base_effect": { "heal_flat": 150 },
+        "weather_bonus": { "trigger": "Rainy", "extra_heal_flat": 100 }
+      },
+      {
+        "id": "CE_HEAL_M_T2",
+        "name": "Oasis Sanctuary",
+        "type": "Heal/Def",
+        "target": "Multiple",
+        "tier": 2,
+        "cost": { "mp": 60 },
+        "stats": { "acc": 1.0, "crit_rate": 0.0, "crit_dmg": 1.5 },
+        "base_effect": { "heal_flat": 350 },
+        "weather_bonus": { "trigger": "Rainy", "extra_heal_flat": 350 }
+      }
+    ]
+  }
+}

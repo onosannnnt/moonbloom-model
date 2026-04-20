@@ -1,0 +1,2 @@
+player_id,charactor_speed_1,charactor_speed_2,skill_id_1,skill_name_1,skill_sp_cost_1,skill_type_1,skill_id_2,skill_name_2,skill_sp_cost_2,skill_type_2,skill_id_3,skill_name_3,skill_sp_cost_3,skill_type_3,skill_id_4,skill_name_4,skill_sp_cost_4,skill_type_4,skill_id_5,skill_name_5,skill_sp_cost_5,skill_type_5
+P00001,68,32,RV_DEB_S_T1,RV_DEB_S_T1,15,Debuff,RV_ATK_S_T2,RV_ATK_S_T2,35,Attack,RV_DEB_M_T2,RV_DEB_M_T2,0,Debuff,RV_ATK_M_T2,RV_ATK_M_T2,45,Attack,RV_ATK_M_T1,RV_ATK_M_T1,20,Attack
