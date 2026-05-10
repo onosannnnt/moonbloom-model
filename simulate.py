@@ -27,12 +27,12 @@ PLAYER_MAX_SP = 200
 PLAYER_BREAK_BAR = 500
 PLAYER_DEF = 0
 
-NORMAL_HP_RANGE = (680, 1100)
+NORMAL_HP_RANGE = (480, 640)
 NORMAL_ATK_RANGE = (62, 105)
 NORMAL_BREAK_RANGE = (220, 380)
 NORMAL_DEF_RANGE = (0, 10)
 
-BOSS_HP_RANGE = (3000, 4800)
+BOSS_HP_RANGE = (2000, 3600)
 BOSS_ATK_RANGE = (120, 185)
 BOSS_BREAK_BAR = 920
 BOSS_DEF = 28
@@ -51,12 +51,13 @@ WAVE_HP_RESTORE_PCT = 0.34
 WAVE_SP_RESTORE_PCT = 0.30
 
 WEATHER_LIST = ["Sunny", "Rainy", "Autumn"]
+WEATHER_CYCLE = {"Sunny": "Rainy", "Rainy": "Autumn", "Autumn": "Sunny"}
 MAX_ROUNDS_PER_WAVE = 50
 
 # SP regeneration per round (each player, at end of every round)
 PLAYER_SP_REGEN_PER_ROUND = 15
-# Free basic attack when no skill is affordable
-PLAYER_BASIC_ATK_DMG = (90, 160)
+# Free basic attack when no skill is affordable (fixed dmg, no crit)
+PLAYER_BASIC_ATK_DMG = (100, 100)
 
 SKILLS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills.json")
 
@@ -69,11 +70,20 @@ with open(SKILLS_PATH, "r", encoding="utf-8") as _f:
 
 SKILLS: Dict[str, Dict] = {}
 CLASS_SKILLS: Dict[str, List[str]] = {"RV": [], "EL": [], "CE": []}
+CLASS_SKILLS_BY_TYPE: Dict[str, Dict[str, List[str]]] = {
+    "RV": {"Atk": [], "NonAtk": []},
+    "EL": {"Atk": [], "NonAtk": []},
+    "CE": {"Atk": [], "NonAtk": []},
+}
 
 for _cls, _slist in _raw["skill_metadata"].items():
     for _sk in _slist:
         SKILLS[_sk["id"]] = {**_sk, "_cls": _cls}
         CLASS_SKILLS[_cls].append(_sk["id"])
+        if _sk.get("type") == "Atk":
+            CLASS_SKILLS_BY_TYPE[_cls]["Atk"].append(_sk["id"])
+        else:
+            CLASS_SKILLS_BY_TYPE[_cls]["NonAtk"].append(_sk["id"])
 
 # ─────────────────────────────────────────────────────────────────────────────
 # EFFECT (timed status on an entity)
@@ -81,12 +91,15 @@ for _cls, _slist in _raw["skill_metadata"].items():
 
 
 class Effect:
-    __slots__ = ("name", "value", "duration")
+    __slots__ = ("name", "value", "duration", "meta")
 
-    def __init__(self, name: str, value: Any = 0, duration: int = 1):
+    def __init__(
+        self, name: str, value: Any = 0, duration: int = 1, meta: Optional[Dict] = None
+    ):
         self.name = name
         self.value = value
         self.duration = duration
+        self.meta = meta or {}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -147,6 +160,15 @@ class Entity:
         self.frenzy_stack: int = 0
         self.growth_stack: int = 0
 
+        # ── RV corrupted blood + CE momentum ─────────────────────────────
+        self.corrupted_blood: float = 0.0
+        self.momentum: int = 0
+        self.momentum_streak: int = 0  # เพิ่มตัวแปรสำหรับนับ Streak
+
+        # ── reflect and crit bonus ───────────────────────────────────────
+        self.reflect_pct: float = 0.0
+        self.crit_rate_bonus: float = 0.0
+
         # ── Life Link (RV_DEB_S_T2) ───────────────────────────────────────
         self.life_link_target: Optional["Entity"] = None
         self.life_link_pct: float = 0.0
@@ -157,6 +179,7 @@ class Entity:
         # ── Heal-on-kill (Spreading Roots) ───────────────────────────────
         self.heal_on_kill_amt: int = 0
         self.heal_on_kill_dur: int = 0
+        self.frenzy_on_kill_gain: int = 0
 
         # ── Self dmg-received multiplier (Reckless Lunge debuff) ─────────
         self.dmg_recv_mult: float = 1.0
@@ -178,7 +201,7 @@ class Entity:
 
     @property
     def atk_mult_up(self) -> float:
-        return 1.0 + self._sum_eff("atk_mult_up")
+        return 1.0 + self._sum_eff("atk_mult_up") + self._sum_eff("dmg_mult_up")
 
     @property
     def atk_flat_down(self) -> int:
@@ -187,6 +210,22 @@ class Entity:
     @property
     def dmg_taken_flat(self) -> int:
         return int(self._sum_eff("dmg_taken_flat"))
+
+    @property
+    def dmg_taken_mult(self) -> float:
+        return self._sum_eff("dmg_taken_mult")
+
+    @property
+    def dmg_recv_mult_effect(self) -> float:
+        mults = [e.value for e in self.effects if e.name == "dmg_recv_mult"]
+        result = 1.0
+        for m in mults:
+            result *= m
+        return result
+
+    @property
+    def crit_rate_up(self) -> float:
+        return self._sum_eff("crit_rate_up")
 
     @property
     def acc_penalty(self) -> float:
@@ -212,8 +251,20 @@ class Entity:
         return self.hp / self.max_hp if self.max_hp > 0 else 0.0
 
     @property
+    def corrupted_blood_pct(self) -> float:
+        return self.corrupted_blood / self.max_hp if self.max_hp > 0 else 0.0
+
+    @property
     def total_stack(self) -> int:
         return self.frenzy_stack + self.growth_stack
+
+    def addFrenzyStack(self, stack: int) -> int:
+        self.frenzy_stack = max(0, min(self.frenzy_stack + stack, 12))
+        return self.frenzy_stack
+
+    def addGrowthStack(self, stack: int) -> int:
+        self.growth_stack = min(self.growth_stack + stack, 12)
+        return self.growth_stack
 
     def debuff_count(self) -> int:
         dbuf_names = {
@@ -283,7 +334,15 @@ class Entity:
         # Extra flat damage taken (from debuffs)
         dmg += self.dmg_taken_flat
 
-        # Self dmg multiplier (Reckless Lunge)
+        # Damage taken multiplier (from debuffs)
+        if self.dmg_taken_mult != 0:
+            dmg = int(dmg * (1.0 + self.dmg_taken_mult))
+
+        # Damage receive multipliers (buffs)
+        if self.dmg_recv_mult_effect != 1.0:
+            dmg = int(dmg * self.dmg_recv_mult_effect)
+
+        # One-time self dmg multiplier (Reckless Lunge)
         if self.dmg_recv_mult != 1.0:
             dmg = int(dmg * self.dmg_recv_mult)
             self.dmg_recv_mult = 1.0
@@ -353,8 +412,10 @@ class Entity:
 
     # ── effects ───────────────────────────────────────────────────────────────
 
-    def add_effect(self, name: str, value: Any = 0, duration: int = 1):
-        self.effects.append(Effect(name, value, duration))
+    def add_effect(
+        self, name: str, value: Any = 0, duration: int = 1, meta: Optional[Dict] = None
+    ):
+        self.effects.append(Effect(name, value, duration, meta=meta))
         self._sync_flags()
 
     def _sync_flags(self):
@@ -364,6 +425,10 @@ class Entity:
         self.status_resistant = any(e.name == "status_resist" for e in self.effects)
         self.block_crit = any(e.name == "block_crit" for e in self.effects)
         self.shield = int(sum(e.value for e in self.effects if e.name == "shield"))
+        self.reflect_pct = sum(e.value for e in self.effects if e.name == "reflect_pct")
+        self.crit_rate_bonus = sum(
+            e.value for e in self.effects if e.name == "crit_rate_up"
+        )
 
     # ── SP (MP) ───────────────────────────────────────────────────────────────
 
@@ -393,6 +458,27 @@ class Entity:
         self.hp = min(self.hp, float(self.max_hp))
         return cost
 
+    # ── corrupted blood ──────────────────────────────────────────────────────
+
+    def add_corrupted_blood(self, amount: float):
+        self.corrupted_blood = min(float(self.max_hp), self.corrupted_blood + amount)
+
+    def add_corrupted_blood_pct(self, pct: float):
+        self.add_corrupted_blood(self.max_hp * pct)
+
+    def spend_corrupted_blood_pct(self, pct: float) -> float:
+        spend = min(self.corrupted_blood, self.max_hp * pct)
+        self.corrupted_blood -= spend
+        return spend
+
+    def convert_hp_to_corrupted_blood(self, pct: float) -> float:
+        cost = int(self.max_hp * pct)
+        if cost >= int(self.hp):
+            cost = max(0, int(self.hp) - 1)
+        self.hp = max(1.0, self.hp - cost)
+        self.add_corrupted_blood(cost)
+        return cost
+
     # ── end-of-round tick ─────────────────────────────────────────────────────
 
     def tick_end_of_round(self) -> int:
@@ -408,10 +494,28 @@ class Entity:
                 surviving.append(dot)
         self.dots = surviving
 
+        expired = []
         for e in self.effects:
             e.duration -= 1
+            if e.duration <= 0:
+                expired.append(e)
         self.effects = [e for e in self.effects if e.duration > 0]
         self._sync_flags()
+
+        for e in expired:
+            meta = e.meta or {}
+            if meta.get("on_expire") == "hp_current_pct_loss":
+                loss = meta.get("value", 0)
+                if loss > 0:
+                    self.pay_hp_current_pct(loss)
+            if meta.get("on_expire") == "set_hp":
+                val = meta.get("value", 1)
+                if not self.is_dead:
+                    self.hp = float(val)
+
+        # Frenzy regen per turn (Photosynthesis)
+        if any(e.name == "frenzy_regen" for e in self.effects):
+            self.addFrenzyStack(1)
 
         # Last Stand post-effect: HP → 1 once invulnerable expires
         if self.pending_hp_to_1 and not self.is_invulnerable:
@@ -424,6 +528,7 @@ class Entity:
             self.heal_on_kill_dur -= 1
             if self.heal_on_kill_dur <= 0:
                 self.heal_on_kill_amt = 0
+                self.frenzy_on_kill_gain = 0
 
         return dot_total
 
@@ -469,7 +574,10 @@ class ActionResult:
         "sp_used",
         "hp_used",
         "target_hp_after",
+        "target_max_hp",
+        "target_current_hp",
         "target_debuff_count",
+        "momentum_used",
     )
 
     def __init__(self):
@@ -484,7 +592,10 @@ class ActionResult:
         self.sp_used = 0
         self.hp_used = 0
         self.target_hp_after = 0.0
+        self.target_max_hp = 0.0
+        self.target_current_hp = 0.0
         self.target_debuff_count = 0
+        self.momentum_used = 0
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -526,6 +637,12 @@ def hit_target(
     Returns (actual_damage, break_bonus_estimate, was_killed).
     """
     actual, killed = target.take_damage(raw_dmg, ignore_armor=ignore_armor)
+
+    # Reflect damage if target has reflect buff
+    if actual > 0 and target.reflect_pct > 0 and actor and not actor.is_dead:
+        reflect = int(actual * target.reflect_pct)
+        if reflect > 0:
+            actor.take_damage(reflect, ignore_armor=True)
 
     # Estimate the 15% break bonus portion for logging
     brk_bonus = int(raw_dmg * 0.15) if target.is_broken else 0
@@ -577,6 +694,22 @@ def trigger_heal_on_kill(players: List[Entity]):
     for p in players:
         if not p.is_dead and p.heal_on_kill_amt > 0 and p.heal_on_kill_dur > 0:
             p.apply_heal(p.heal_on_kill_amt)
+            if p.frenzy_on_kill_gain > 0:
+                p.addFrenzyStack(p.frenzy_on_kill_gain)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SHARED SP HELPERS
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _shared_sp_max(players: List[Entity]) -> float:
+    return max((p.max_sp for p in players), default=0.0)
+
+
+def _set_shared_sp(players: List[Entity], value: float):
+    for p in players:
+        p.sp = value
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -589,7 +722,7 @@ def execute_skill(
     sid: str,
     players: List[Entity],
     enemies: List[Entity],
-    weather: str,
+    weather_state: Dict,
 ) -> ActionResult:
     res = ActionResult()
     res.skill_id = sid
@@ -608,15 +741,21 @@ def execute_skill(
 
     alive_en = [e for e in enemies if not e.is_dead]
     alive_pl = [p for p in players if not p.is_dead]
+    weather = weather_state.get("current", "Sunny")
 
-    # SP check
-    if actor.sp < mp_req:
+    # SP check (shared between players)
+    shared_sp = players[0].sp if actor.is_player and players else actor.sp
+    if shared_sp < mp_req:
         res.skill_id = sid  # logged as attempted but failed
         return res
 
     # Pay SP
-    actor.sp -= mp_req
+    shared_sp -= mp_req
     res.sp_used = mp_req
+    if actor.is_player and players:
+        _set_shared_sp(players, shared_sp)
+    else:
+        actor.sp = shared_sp
 
     # Pay HP costs (HP never goes below 1 from skill cost, unless it's Phoenix Ash)
     hp_curr_pct = cost.get("hp_current_cost_pct", 0.0)
@@ -644,7 +783,6 @@ def execute_skill(
             enemies,
             alive_pl,
             alive_en,
-            weather,
         )
     elif cls == "EL":
         _el(
@@ -659,7 +797,6 @@ def execute_skill(
             enemies,
             alive_pl,
             alive_en,
-            weather,
         )
     elif cls == "CE":
         _ce(
@@ -674,720 +811,257 @@ def execute_skill(
             enemies,
             alive_pl,
             alive_en,
-            weather,
+            weather_state,
         )
 
     return res
 
 
+# ... (ส่วนหัวและ Constants คงเดิมตามโครงสร้างที่คุณมี) ...
+
 # ──────────────────────────────────────────────────────────────────────────────
-# RV SKILLS
+# RV SKILLS (Rooted Vengeance / Blood Mechanic)
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-def _rv(
-    res, actor, sk, sid, acc, cr, cd, players, enemies, alive_pl, alive_en, weather
-):
+def _rv(res, actor, sk, sid, acc, cr, cd, players, enemies, alive_pl, alive_en):
     eff = sk.get("effect", {})
 
-    # ── ATK ──────────────────────────────────────────────────────────────────
+    def cb_steps(entity: Entity) -> int:
+        # คำนวณความรุนแรงตามระดับ Corrupted Blood ทุกๆ 10%
+        return int(entity.corrupted_blood_pct * 10)
 
-    if sid == "RV_ATK_S_T1":  # Crimson Strike – 300 dmg (paid 10% HP)
+    # -- SUPPORT & BUFFS --
+    if sid == "RV_BUF_S_T1_BLOOD_PACT":
+        t = pick_ally(players)
+        if t:
+            res.target_str = t.id
+            t.convert_hp_to_corrupted_blood(eff.get("cb_convert_pct", 0.2))
+            buff = eff.get("dmg_buff_pct_per_cb10", 0.1) * cb_steps(t)
+            t.add_effect("dmg_mult_up", buff, eff.get("duration", 3))
+
+    elif sid == "RV_HEAL_S_T1_SIPHON_AURA":
+        t = pick_ally(players)
+        if t:
+            res.target_str = t.id
+            spent = t.spend_corrupted_blood_pct(eff.get("cb_spend_pct", 0.2))
+            spent_steps = int((spent / t.max_hp) * 10) if t.max_hp > 0 else 0
+            heal = eff.get("heal_flat", 200) + (
+                eff.get("heal_per_cb10_spent", 80) * spent_steps
+            )
+            res.heal_amount += t.apply_heal(int(heal))
+
+    elif sid == "RV_BUF_S_T3_LAST_STAND":
+        t = pick_ally(players)
+        if t:
+            res.target_str = t.id
+            t.add_effect("invulnerable", 1, eff.get("duration", 1))
+            t.pending_hp_to_1 = True
+            t.corrupted_blood = max(
+                t.corrupted_blood, t.max_hp * eff.get("cb_set_pct", 0.3)
+            )
+
+    # -- ATTACKS --
+    elif "ATK" in sid:
         t = pick_enemy(enemies)
-        if not t:
+        if not t or not roll_hit(acc, t.acc_penalty):
             return
+
         res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        c = roll_crit(cr, t.block_crit)
-        dmg = calc_atk(eff.get("base_damage", 300), actor, c, cd)
-        act, brk, kld = hit_target(actor, t, dmg)
-        _record_atk(res, t, act, brk, kld, players)
+        c = roll_crit(cr + actor.crit_rate_bonus, t.block_crit)
 
-    elif sid == "RV_ATK_S_T2":  # Reckless Lunge – 500 dmg, self +50% dmg_recv next
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        c = roll_crit(cr, t.block_crit)
-        dmg = calc_atk(eff.get("base_damage", 500), actor, c, cd)
-        act, brk, kld = hit_target(actor, t, dmg)
-        _record_atk(res, t, act, brk, kld, players)
-        actor.dmg_recv_mult = eff.get("debuff_self", {}).get("dmg_received_mult", 1.5)
+        base_dmg = eff.get("base_damage", 0)
+        # Bonus based on Corrupted Blood
+        if "bonus_per_cb10" in eff:
+            base_dmg += eff.get("bonus_per_cb10") * cb_steps(actor)
 
-    elif sid == "RV_ATK_S_T3":  # Death's Door – 600 (+1400 if self HP<30%)
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        c = roll_crit(cr, t.block_crit)
-        base = eff.get("base_damage", 600)
-        if actor.hp_pct < 0.30:
-            base += eff.get("conditional_bonus", 1400)
-        dmg = calc_atk(base, actor, c, cd)
-        act, brk, kld = hit_target(actor, t, dmg)
-        _record_atk(res, t, act, brk, kld, players)
+        # Conditional Bonus (Tier 2/3 mechanics)
+        req_pct = eff.get("cb_required_pct", 0)
+        if req_pct > 0 and actor.corrupted_blood_pct >= req_pct:
+            base_dmg += eff.get("bonus_damage", 0)
+            if "damage_mult_if_cb" in eff:
+                base_dmg = int(base_dmg * eff.get("damage_mult_if_cb"))
 
-    elif sid == "RV_ATK_M_T1":  # Ember Seeds – 120 AoE, 20% recoil 50
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        for t in list(alive_en):
-            c = roll_crit(cr, t.block_crit)
-            dmg = calc_atk(eff.get("base_damage", 120), actor, c, cd)
-            act, brk, kld = hit_target(actor, t, dmg)
-            _record_atk(res, t, act, brk, kld, players)
-        if random.random() < eff.get("recoil_chance", 0.2):
-            recoil = eff.get("recoil_damage", 50)
-            actor.hp = max(1.0, actor.hp - recoil)
-            res.damage_received += recoil
-        _update_target_info(res, alive_en)
+        dmg = calc_atk(base_dmg, actor, c, cd)
 
-    elif sid == "RV_ATK_M_T2":  # Wildfire Dance – 250 AoE, self DoT 50×2
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        for t in list(alive_en):
-            c = roll_crit(cr, t.block_crit)
-            dmg = calc_atk(eff.get("base_damage", 250), actor, c, cd)
-            act, brk, kld = hit_target(actor, t, dmg)
-            _record_atk(res, t, act, brk, kld, players)
-        dot = eff.get("dot_self", {})
-        actor.dots.append(
-            {"dmg": dot.get("hp_drain_flat", 50), "dur": dot.get("duration", 2)}
-        )
-        _update_target_info(res, alive_en)
+        # Handle AoE vs Single
+        targets = alive_en if sk.get("target") == "Multiple" else [t]
+        for target in targets:
+            act, brk, kld = hit_target(actor, target, dmg)
+            _record_atk(res, target, act, brk, kld, players)
 
-    elif sid == "RV_ATK_M_T3":  # Volcanic Eruption – 400 AoE (+800 if <30%), self stun
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        base = eff.get("base_damage", 400)
-        if actor.hp_pct < 0.30:
-            base += eff.get("conditional_bonus", 800)
-        for t in list(alive_en):
-            c = roll_crit(cr, t.block_crit)
-            dmg = calc_atk(base, actor, c, cd)
-            act, brk, kld = hit_target(actor, t, dmg)
-            _record_atk(res, t, act, brk, kld, players)
+        # Special side effects
+        if eff.get("lifesteal_pct"):
+            actor.apply_heal(int(res.damage_dealt * eff.get("lifesteal_pct")))
+        if eff.get("cb_gain_pct"):
+            actor.add_corrupted_blood_pct(eff.get("cb_gain_pct"))
         if eff.get("stun_self"):
-            actor.is_stunned = True
             actor.add_effect("stun", 0, 1)
-        _update_target_info(res, alive_en)
-
-    # ── BUFF ──────────────────────────────────────────────────────────────────
-
-    elif sid == "RV_BUF_S_T1":  # Blood Pact – paid 20%maxHP, self +300atk 3t
-        actor.add_effect(
-            "atk_flat_up", eff.get("buff_atk_flat", 300), eff.get("duration", 3)
-        )
-        res.target_str = actor.id
-
-    elif sid == "RV_BUF_S_T2":  # Last Stand – invulnerable 1t, HP→1 after
-        actor.add_effect("invulnerable", 1, eff.get("duration", 1))
-        actor.is_invulnerable = True
-        actor.pending_hp_to_1 = True
-        res.target_str = actor.id
-
-    elif sid == "RV_BUF_M_T1":  # Frenzy Spores – team +150atk / +50 dmg_taken 2t
-        res.target_str = "ALL_ALLIES"
-        dur = eff.get("duration", 2)
-        for p in alive_pl:
-            p.add_effect("atk_flat_up", eff.get("buff_atk_flat", 150), dur)
-            p.add_effect("dmg_taken_flat", eff.get("debuff_dmg_taken_flat", 50), dur)
-
-    elif sid == "RV_BUF_M_T2":  # Boiling Blood – team +50% atk mult, no heal 2t
-        res.target_str = "ALL_ALLIES"
-        dur = eff.get("duration", 2)
-        for p in alive_pl:
-            p.add_effect("atk_mult_up", eff.get("buff_atk_mult", 0.5), dur)
-            p.add_effect("heal_block", 1, dur)
-            p.heal_blocked = True
-
-    # ── DEBUFF ────────────────────────────────────────────────────────────────
-
-    elif sid == "RV_DEB_S_T1":  # Mark of Prey – enemy +100 dmg taken, force taunt
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        if not t.debuff_resistant:
-            t.add_effect("dmg_taken_flat", eff.get("debuff_dmg_taken_flat", 100), 2)
-            if eff.get("force_taunt"):
-                t.taunt_caster = actor
-        res.target_hp_after = t.hp
-        res.target_debuff_count = t.debuff_count()
-
-    elif sid == "RV_DEB_S_T2":  # Life Link – enemy shares 50% of damage caster receives
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        if not t.debuff_resistant:
-            actor.life_link_target = t
-            actor.life_link_pct = eff.get("damage_share_pct", 0.5)
-        res.target_hp_after = t.hp
-        res.target_debuff_count = t.debuff_count()
-
-    elif sid == "RV_DEB_M_T1":  # Intimidate – all enemies -100 atk, force taunt
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        for t in alive_en:
-            if not t.debuff_resistant:
-                t.add_effect("atk_flat_down", eff.get("debuff_atk_flat", 100), 2)
-                if eff.get("force_taunt"):
-                    t.taunt_caster = actor
-        _update_target_info(res, alive_en)
-
-    elif sid == "RV_DEB_M_T2":  # Scorched Earth – paid 30% HP, all spd→0, +200 dmg 1t
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        dur = eff.get("duration", 1)
-        for t in alive_en:
-            if not t.debuff_resistant:
-                t.add_effect("spd_zero", 0, dur)
-                t.add_effect(
-                    "dmg_taken_flat", eff.get("debuff_dmg_taken_flat", 200), dur
-                )
-        _update_target_info(res, alive_en)
-
-    # ── HEAL / DEF ────────────────────────────────────────────────────────────
-
-    elif sid == "RV_HEAL_S_T1":  # Vampiric Bite – 150 attack + lifesteal
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        c = roll_crit(cr, t.block_crit)
-        dmg = calc_atk(eff.get("base_damage", 150), actor, c, cd)
-        act, brk, kld = hit_target(actor, t, dmg)
-        _record_atk(res, t, act, brk, kld, players)
-        healed = actor.apply_heal(int(act * eff.get("lifesteal_pct", 1.0)))
-        res.heal_amount += healed
-
-    elif sid == "RV_HEAL_S_T2":  # Desperate Prayer – heal 800 (only if target <30%)
-        t = pick_ally(players)
-        if not t:
-            return
-        res.target_str = t.id
-        if t.hp_pct >= 0.30:
-            return  # condition not met; SP spent but no effect
-        healed = t.apply_heal(eff.get("heal_flat", 800))
-        res.heal_amount += healed
-        res.target_hp_after = t.hp
-        res.target_debuff_count = t.debuff_count()
-
-    elif sid == "RV_HEAL_M_T1":  # Siphon Aura – paid 20% HP, heal team 300
-        res.target_str = "ALL_ALLIES"
-        for p in alive_pl:
-            res.heal_amount += p.apply_heal(eff.get("heal_flat", 300))
-        if players:
-            res.target_hp_after = players[0].hp
-
-    elif (
-        sid == "RV_HEAL_M_T2"
-    ):  # Phoenix Ash – sacrifice caster, revive+full heal allies
-        res.target_str = "ALL_ALLIES"
-        actor.hp = 0.0
-        actor.is_dead = True
-        res.damage_received = int(actor.max_hp)
-        for p in players:
-            if p.id == actor.id:
-                continue
-            if p.is_dead:
-                p.is_dead = False
-                p.hp = 1.0
-            healed = p.apply_heal(int(p.max_hp * eff.get("heal_pct", 1.0)))
-            res.heal_amount += healed
-        if players:
-            res.target_hp_after = players[0].hp
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# EL SKILLS
+# EL SKILLS (Everlasting Life / Frenzy Stacks)
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-def _el(
-    res, actor, sk, sid, acc, cr, cd, players, enemies, alive_pl, alive_en, weather
-):
+def _el(res, actor, sk, sid, acc, cr, cd, players, enemies, alive_pl, alive_en):
     eff = sk.get("effect", {})
 
-    if sid == "EL_ATK_S_T1":  # Vine Whip – 150, +1 Frenzy on hit
+    # -- FRENZY CONSUMPTION --
+    stacks = actor.frenzy_stack
+    if eff.get("consume_all_frenzy"):
+        actor.addFrenzyStack(-stacks)
+
+    # -- HEAL LOGIC --
+    if sk["type"] == "Heal/Def":
+        target_list = alive_pl if sk["target"] == "Team" else [pick_ally(players)]
+        for t in target_list:
+            if not t:
+                continue
+            heal = eff.get("heal_flat", 0) + (eff.get("heal_per_frenzy", 0) * stacks)
+            # Conditional bonus for Blooming Save
+            if eff.get("condition") == "target_hp_pct < 0.30" and t.hp_pct < 0.30:
+                heal *= 1 + eff.get("conditional_bonus_pct", 0.5)
+            res.heal_amount += t.apply_heal(int(heal))
+
+    # -- ATTACK LOGIC --
+    elif sk["type"] == "Atk":
         t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        c = roll_crit(cr, t.block_crit)
-        dmg = calc_atk(eff.get("base_damage", 150), actor, c, cd)
-        act, brk, kld = hit_target(actor, t, dmg)
-        _record_atk(res, t, act, brk, kld, players)
-        actor.frenzy_stack += eff.get("gain_stack", {}).get("count", 1)
-
-    elif sid == "EL_ATK_S_T2":  # Thorn Pierce – 300, +2 Frenzy on kill
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        c = roll_crit(cr, t.block_crit)
-        dmg = calc_atk(eff.get("base_damage", 300), actor, c, cd)
-        act, brk, kld = hit_target(actor, t, dmg)
-        _record_atk(res, t, act, brk, kld, players)
-        if kld:
-            actor.frenzy_stack += eff.get("gain_stack", {}).get("count", 2)
-
-    elif sid == "EL_ATK_S_T3":  # Carnivorous Bite – 300 + burn Frenzy×300 (max 6)
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        c = roll_crit(cr, t.block_crit)
-        stk_used = min(actor.frenzy_stack, eff.get("max_stack_calc", 6))
-        base = eff.get("base_damage", 300) + stk_used * eff.get("damage_per_stack", 300)
-        actor.frenzy_stack -= stk_used
-        dmg = calc_atk(base, actor, c, cd)
-        act, brk, kld = hit_target(actor, t, dmg)
-        _record_atk(res, t, act, brk, kld, players)
-
-    elif sid == "EL_ATK_M_T1":  # Seed Gatling – 100 AoE, +1 Frenzy
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        for t in list(alive_en):
-            c = roll_crit(cr, t.block_crit)
-            dmg = calc_atk(eff.get("base_damage", 100), actor, c, cd)
-            act, brk, kld = hit_target(actor, t, dmg)
-            _record_atk(res, t, act, brk, kld, players)
-        actor.frenzy_stack += eff.get("gain_stack", {}).get("count", 1)
-        _update_target_info(res, alive_en)
-
-    elif sid == "EL_ATK_M_T2":  # Chain Bloom – 200 AoE; if any kill → repeat once
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
+        if not t or not roll_hit(acc, t.acc_penalty):
             return
 
-        def _chain_pass(targets):
-            kills = 0
-            for t in list(targets):
-                if t.is_dead:
-                    continue
-                c = roll_crit(cr, t.block_crit)
-                dmg = calc_atk(eff.get("base_damage", 200), actor, c, cd)
-                act, brk, kld = hit_target(actor, t, dmg)
-                _record_atk(res, t, act, brk, kld, players)
-                if kld:
-                    kills += 1
-            return kills
+        base_dmg = eff.get("base_damage", 0) + (eff.get("bonus_per_frenzy", 0) * stacks)
+        c = roll_crit(cr + actor.crit_rate_bonus, t.block_crit)
+        dmg = calc_atk(base_dmg, actor, c, cd)
 
-        if _chain_pass(alive_en) > 0:
-            _chain_pass([e for e in enemies if not e.is_dead])
-        _update_target_info(res, alive_en)
-
-    elif sid == "EL_ATK_M_T3":  # Forest Wrath – 200 AoE + burn all Frenzy×150
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        stk_used = actor.frenzy_stack
-        actor.frenzy_stack = 0
-        stack_bonus = stk_used * eff.get("damage_per_stack", 150)
-        for t in list(alive_en):
-            c = roll_crit(cr, t.block_crit)
-            base = eff.get("base_damage", 200) + stack_bonus
-            dmg = calc_atk(base, actor, c, cd)
-            act, brk, kld = hit_target(actor, t, dmg)
-            _record_atk(res, t, act, brk, kld, players)
-        _update_target_info(res, alive_en)
-
-    elif sid == "EL_BUF_S_T1":  # Sprout – +2 Frenzy, +20 SP
-        actor.frenzy_stack += eff.get("gain_stack", {}).get("count", 2)
-        actor.regen_sp(eff.get("regen_mp", 20))
-        res.target_str = actor.id
-
-    elif sid == "EL_BUF_S_T2":  # Photosynthesis – +2 Frenzy per debuff on self
-        gain_per = eff.get("gain_stack_per_debuff", {}).get("count", 2)
-        actor.frenzy_stack += gain_per * max(1, actor.debuff_count())
-        res.target_str = actor.id
-
-    elif sid == "EL_BUF_M_T1":  # Spreading Roots – heal-on-kill 100 for 3t
-        res.target_str = "ALL_ALLIES"
-        dur = eff.get("duration", 3)
-        hok = eff.get("heal_on_kill", 100)
-        for p in alive_pl:
-            p.heal_on_kill_amt = hok
-            p.heal_on_kill_dur = dur
-
-    elif sid == "EL_BUF_M_T2":  # Jungle Resonance – team +50 atk/Growth stack 2t
-        res.target_str = "ALL_ALLIES"
-        bonus = actor.growth_stack * eff.get("buff_atk_per_stack", {}).get("val", 50)
-        dur = eff.get("duration", 2)
-        for p in alive_pl:
-            p.add_effect("atk_flat_up", bonus, dur)
-
-    elif sid == "EL_DEB_S_T1":  # Acid Sap – +50 dmg taken; on target death: +3 Frenzy
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        if not t.debuff_resistant:
-            t.add_effect("dmg_taken_flat", eff.get("debuff_dmg_taken_flat", 50), 2)
-        # Mark target so kill gives stacks (checked in wave loop)
-        t._acid_sap_actor = actor  # type: ignore[attr-defined]
-        res.target_hp_after = t.hp
-        res.target_debuff_count = t.debuff_count()
-
-    elif sid == "EL_DEB_S_T2":  # Tangle Weed – enemy spd×50%, caster +2 Growth
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        if not t.debuff_resistant:
-            t.add_effect("spd_down_pct", eff.get("debuff_speed_mult", 0.5), 2)
-        actor.growth_stack += eff.get("gain_stack", {}).get("count", 2)
-        res.target_hp_after = t.hp
-        res.target_debuff_count = t.debuff_count()
-
-    elif sid == "EL_DEB_M_T1":  # Pollen Cloud – all -20% acc, caster +1 Growth
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        for t in alive_en:
-            if not t.debuff_resistant:
-                t.add_effect("acc_down", eff.get("debuff_acc_flat", 0.2), 2)
-        actor.growth_stack += eff.get("gain_stack", {}).get("count", 1)
-        _update_target_info(res, alive_en)
-
-    elif sid == "EL_DEB_M_T2":  # Overgrowth – purge all enemy buffs, +1 Growth/purge
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        total_purged = sum(t.purge_buffs() for t in alive_en)
-        actor.growth_stack += total_purged * eff.get("gain_stack_per_purge", 1)
-        _update_target_info(res, alive_en)
-
-    elif sid == "EL_HEAL_S_T1":  # Morning Dew – heal 200, +1 Growth
-        t = pick_ally(players)
-        if not t:
-            return
-        res.target_str = t.id
-        res.heal_amount += t.apply_heal(eff.get("heal_flat", 200))
-        actor.growth_stack += eff.get("gain_stack", {}).get("count", 1)
-        res.target_hp_after = t.hp
-        res.target_debuff_count = t.debuff_count()
-
-    elif sid == "EL_HEAL_S_T2":  # Blooming Save – 400 (800 if <30%), +2 Growth
-        t = pick_ally(players)
-        if not t:
-            return
-        res.target_str = t.id
-        amt = (
-            eff.get("conditional_heal", 800)
-            if t.hp_pct < 0.30
-            else eff.get("heal_flat", 400)
-        )
-        healed = t.apply_heal(amt)
-        res.heal_amount += healed
-        gain = eff.get("gain_stack", 2)
-        actor.growth_stack += gain if isinstance(gain, int) else gain.get("count", 2)
-        res.target_hp_after = t.hp
-        res.target_debuff_count = t.debuff_count()
-
-    elif sid == "EL_HEAL_M_T1":  # Gentle Rain – heal all 150, +1 Growth
-        res.target_str = "ALL_ALLIES"
-        for p in alive_pl:
-            res.heal_amount += p.apply_heal(eff.get("heal_flat", 150))
-        actor.growth_stack += eff.get("gain_stack", {}).get("count", 1)
-        if players:
-            res.target_hp_after = players[0].hp
-
-    elif sid == "EL_HEAL_M_T2":  # Cycle of Life – heal all 350, +1 Growth/healed
-        res.target_str = "ALL_ALLIES"
-        healed_count = 0
-        for p in alive_pl:
-            h = p.apply_heal(eff.get("heal_flat", 350))
-            res.heal_amount += h
-            if h > 0:
-                healed_count += 1
-        actor.growth_stack += healed_count * eff.get("gain_stack_per_ally_healed", 1)
-        if players:
-            res.target_hp_after = players[0].hp
+        targets = alive_en if sk.get("target") == "Multiple" else [t]
+        for target in targets:
+            act, brk, kld = hit_target(actor, target, dmg)
+            _record_atk(res, target, act, brk, kld, players)
+            if eff.get("target_spd_down_pct"):
+                target.add_effect("spd_down_pct", eff["target_spd_down_pct"], 2)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# CE SKILLS
+# CE SKILLS (Celestial / Weather Mastery)
 # ──────────────────────────────────────────────────────────────────────────────
 
 
 def _ce(
-    res, actor, sk, sid, acc, cr, cd, players, enemies, alive_pl, alive_en, weather
+    res,
+    actor,
+    sk,
+    sid,
+    acc,
+    cr,
+    cd,
+    players,
+    enemies,
+    alive_pl,
+    alive_en,
+    weather_state,
 ):
     be = sk.get("base_effect", {})
     wb = sk.get("weather_bonus", {})
-    wa = weather == wb.get("trigger", "")  # weather bonus active
+    current_weather = weather_state.get("current", "Sunny")
 
-    if sid == "CE_ATK_S_T1":  # Nature's Strike – 150; Sunny: extra hit +150
+    # 1. Update Weather for next turn
+    if "next_weather" in wb:
+        weather_state["pending"] = wb["next_weather"]
+
+    # 2. Check Weather Trigger
+    is_triggered = current_weather == wb.get("trigger")
+
+    # --- Logic: Momentum Streak ---
+    current_momentum = actor.momentum
+    momentum_used = 0
+
+    # Consume Momentum when a momentum weather bonus is triggered
+    if (
+        current_momentum > 0
+        and is_triggered
+        and any(k.startswith("momentum_") for k in wb)
+    ):
+        momentum_used = 1
+        res.momentum_used = 1
+        actor.momentum = 0
+
+    momentum_bonus_pct = wb.get("momentum_bonus_pct", 0.0) if momentum_used else 0.0
+    momentum_bonus_flat = wb.get("momentum_bonus_flat", 0) if momentum_used else 0
+    momentum_reduce_max_hp_pct = (
+        wb.get("momentum_reduce_max_hp_pct", 0.0) if momentum_used else 0.0
+    )
+
+    # Update streak (momentum does not stack)
+    if is_triggered:
+        actor.momentum_streak += 1
+        if actor.momentum_streak >= 3:
+            actor.momentum = 1
+            actor.momentum_streak = 0
+    else:
+        actor.momentum_streak = 0
+
+    # -- ATTACK LOGIC --
+    if sk["type"] == "Atk":
         t = pick_enemy(enemies)
-        if not t:
+        if not t or not roll_hit(acc, t.acc_penalty):
             return
+
         res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
+        base_dmg = be.get("base_damage", 0)
+
+        if is_triggered:
+            base_dmg += wb.get("extra_damage", 0)
+            if momentum_bonus_flat:
+                base_dmg += int(momentum_bonus_flat)
+            if momentum_bonus_pct:
+                base_dmg = int(base_dmg * (1 + momentum_bonus_pct))
+
         c = roll_crit(cr, t.block_crit)
-        dmg = calc_atk(be.get("base_damage", 150), actor, c, cd)
-        act, brk, kld = hit_target(actor, t, dmg)
-        _record_atk(res, t, act, brk, kld, players)
-        if wa:
-            e2 = calc_atk(wb.get("extra_hit", 150), actor, c, cd)
-            a2, b2, k2 = hit_target(actor, t, e2)
-            res.damage_dealt += a2
-            res.break_damage += b2
-            if k2:
-                res.kill_amount += 1
-                trigger_heal_on_kill(players)
+        dmg = calc_atk(base_dmg, actor, c, cd)
 
-    elif sid == "CE_ATK_S_T2":  # Elemental Slash – 350; Sunny: ignore armor +250
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        c = roll_crit(cr, t.block_crit)
-        ignore = actor.ignore_enemy_buffs_next or (wa and wb.get("ignore_armor"))
-        actor.ignore_enemy_buffs_next = False
-        dmg = calc_atk(be.get("base_damage", 350), actor, c, cd)
-        act, brk, kld = hit_target(actor, t, dmg, ignore_armor=ignore)
-        _record_atk(res, t, act, brk, kld, players)
-        if wa:
-            e2 = calc_atk(wb.get("extra_damage", 250), actor, c, cd)
-            a2, b2, k2 = hit_target(actor, t, e2, ignore_armor=True)
-            res.damage_dealt += a2
-            res.break_damage += b2
-            if k2:
-                res.kill_amount += 1
-                trigger_heal_on_kill(players)
+        targets = alive_en if sk.get("target") == "Multiple" else [t]
+        for target in targets:
+            act, brk, kld = hit_target(actor, target, dmg)
+            _record_atk(res, target, act, brk, kld, players)
 
-    elif sid == "CE_ATK_S_T3":  # Aspect of Wild – 600; Sunny: +1200
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        c = roll_crit(cr, t.block_crit)
-        base = be.get("base_damage", 600) + (wb.get("extra_damage", 1200) if wa else 0)
-        dmg = calc_atk(base, actor, c, cd)
-        act, brk, kld = hit_target(actor, t, dmg)
-        _record_atk(res, t, act, brk, kld, players)
+            # Weather Specific Extra Effects
+            if is_triggered:
+                if wb.get("extra_hit"):
+                    act2, _, k2 = hit_target(
+                        actor, target, calc_atk(wb["extra_hit"], actor, c, cd)
+                    )
+                    res.damage_dealt += act2
+                if wb.get("self_heal"):
+                    actor.apply_heal(wb["self_heal"])
+                if wb.get("sleep_chance") and random.random() < wb["sleep_chance"]:
+                    target.add_effect("sleep", 1, 2)
+                if wb.get("purge_buffs"):
+                    target.purge_buffs()
 
-    elif sid == "CE_ATK_M_T1":  # Weather Burst – 100 AoE; Sunny: +80
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        bonus = wb.get("extra_damage", 80) if wa else 0
-        for t in list(alive_en):
-            c = roll_crit(cr, t.block_crit)
-            dmg = calc_atk(be.get("base_damage", 100) + bonus, actor, c, cd)
-            act, brk, kld = hit_target(actor, t, dmg)
-            _record_atk(res, t, act, brk, kld, players)
-        _update_target_info(res, alive_en)
+                reduce_pct = wb.get("reduce_max_hp_pct", 0.0)
+                if momentum_reduce_max_hp_pct > 0:
+                    reduce_pct = momentum_reduce_max_hp_pct
+                if reduce_pct > 0 and not target.is_dead:
+                    target.pay_hp_max_pct(reduce_pct)
 
-    elif sid == "CE_ATK_M_T2":  # Seasonal Storm – 200 AoE; Sunny: +150
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        bonus = wb.get("extra_damage", 150) if wa else 0
-        for t in list(alive_en):
-            c = roll_crit(cr, t.block_crit)
-            dmg = calc_atk(be.get("base_damage", 200) + bonus, actor, c, cd)
-            act, brk, kld = hit_target(actor, t, dmg)
-            _record_atk(res, t, act, brk, kld, players)
-        _update_target_info(res, alive_en)
-
-    elif sid == "CE_ATK_M_T3":  # Sky Wrath – 350 AoE; Sunny: +600
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        bonus = wb.get("extra_damage", 600) if wa else 0
-        for t in list(alive_en):
-            c = roll_crit(cr, t.block_crit)
-            dmg = calc_atk(be.get("base_damage", 350) + bonus, actor, c, cd)
-            act, brk, kld = hit_target(actor, t, dmg)
-            _record_atk(res, t, act, brk, kld, players)
-        _update_target_info(res, alive_en)
-
-    elif (
-        sid == "CE_BUF_S_T1"
-    ):  # Weaver's Stance – +100 atk; Autumn: next atk ignores def
-        actor.add_effect("atk_flat_up", be.get("buff_atk_flat", 100), 3)
-        if wa:
-            actor.ignore_enemy_buffs_next = True
-        res.target_str = actor.id
-
-    elif sid == "CE_BUF_S_T2":  # Focused Mind – shield 300; Autumn: status resist 1t
-        sh = be.get("shield_flat", 300)
-        actor.add_effect("shield", float(sh), 2)
-        actor.shield += sh
-        if wa:
-            actor.add_effect("status_resist", 1, wb.get("duration", 1))
-            actor.status_resistant = True
-        res.target_str = actor.id
-
-    elif sid == "CE_BUF_M_T1":  # Grove Aura – team +50 atk; Autumn: block crit 1t
-        res.target_str = "ALL_ALLIES"
-        for p in alive_pl:
-            p.add_effect("atk_flat_up", be.get("buff_atk_flat", 50), 2)
-            if wa:
-                p.add_effect("block_crit", 1, wb.get("duration", 1))
-                p.block_crit = True
-
-    elif sid == "CE_BUF_M_T2":  # Harmonic Pulse – debuff resist 1t; Autumn: +50% spd
-        res.target_str = "ALL_ALLIES"
-        dur = be.get("duration", 1)
-        for p in alive_pl:
-            p.add_effect("debuff_resist", 1, dur)
-            p.debuff_resistant = True
-            if wa:
-                p.add_effect("spd_up_pct", wb.get("speed_buff_mult", 0.5), dur)
-
-    elif sid == "CE_DEB_S_T1":  # Tangleweed – enemy -30% spd; Autumn: +50 dmg taken
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        if not t.debuff_resistant:
-            t.add_effect("spd_down_pct", be.get("debuff_speed_mult", 0.3), 2)
-            if wa:
-                t.add_effect("dmg_taken_flat", wb.get("debuff_dmg_taken_flat", 50), 2)
-        res.target_hp_after = t.hp
-        res.target_debuff_count = t.debuff_count()
-
-    elif sid == "CE_DEB_S_T2":  # Barren Curse – enemy -150 atk; Autumn: purge buffs
-        t = pick_enemy(enemies)
-        if not t:
-            return
-        res.target_str = t.id
-        if not roll_hit(acc, t.acc_penalty):
-            return
-        if not t.debuff_resistant:
-            t.add_effect("atk_flat_down", be.get("debuff_atk_flat", 150), 2)
-            if wa:
-                t.purge_buffs()
-        res.target_hp_after = t.hp
-        res.target_debuff_count = t.debuff_count()
-
-    elif sid == "CE_DEB_M_T1":  # Spore Cloud – all -100 atk; Autumn: 20% sleep
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        for t in alive_en:
-            if not t.debuff_resistant:
-                t.add_effect("atk_flat_down", be.get("debuff_atk_flat", 100), 2)
-                if wa and not t.status_resistant:
-                    if random.random() < wb.get("sleep_chance", 0.2):
-                        t.is_sleeping = True
-                        t.add_effect("sleep", 1, 2)
-        _update_target_info(res, alive_en)
-
-    elif sid == "CE_DEB_M_T2":  # Decay Field – all +100 dmg taken; Autumn: -10% maxHP
-        res.target_str = "ALL_ENEMIES"
-        if not alive_en:
-            return
-        if not roll_hit(acc):
-            return
-        for t in alive_en:
-            if not t.debuff_resistant:
-                t.add_effect("dmg_taken_flat", be.get("debuff_dmg_taken_flat", 100), 2)
-                if wa:
-                    red = int(t.max_hp * wb.get("reduce_max_hp_pct", 0.1))
-                    t.max_hp = max(1, t.max_hp - red)
-                    t.hp = min(t.hp, float(t.max_hp))
-        _update_target_info(res, alive_en)
-
-    elif sid == "CE_HEAL_S_T1":  # Morning Dew – heal 200; Rainy: +200
-        t = pick_ally(players)
-        if not t:
-            return
-        res.target_str = t.id
-        amt = be.get("heal_flat", 200) + (wb.get("extra_heal_flat", 200) if wa else 0)
-        res.heal_amount += t.apply_heal(amt)
-        res.target_hp_after = t.hp
-        res.target_debuff_count = t.debuff_count()
-
-    elif sid == "CE_HEAL_S_T2":  # Deep Roots – heal 500; Rainy: +400
-        t = pick_ally(players)
-        if not t:
-            return
-        res.target_str = t.id
-        amt = be.get("heal_flat", 500) + (wb.get("extra_heal_flat", 400) if wa else 0)
-        res.heal_amount += t.apply_heal(amt)
-        res.target_hp_after = t.hp
-        res.target_debuff_count = t.debuff_count()
-
-    elif sid == "CE_HEAL_M_T1":  # Gentle Breeze – heal all 150; Rainy: +100
-        res.target_str = "ALL_ALLIES"
-        amt = be.get("heal_flat", 150) + (wb.get("extra_heal_flat", 100) if wa else 0)
-        for p in alive_pl:
-            res.heal_amount += p.apply_heal(amt)
-        if players:
-            res.target_hp_after = players[0].hp
-
-    elif sid == "CE_HEAL_M_T2":  # Oasis Sanctuary – heal all 350; Rainy: +350
-        res.target_str = "ALL_ALLIES"
-        amt = be.get("heal_flat", 350) + (wb.get("extra_heal_flat", 350) if wa else 0)
-        for p in alive_pl:
-            res.heal_amount += p.apply_heal(amt)
-        if players:
-            res.target_hp_after = players[0].hp
+    # -- SUPPORT LOGIC --
+    elif sk["type"] in ["Buff", "Heal/Def", "Debuff"]:
+        # Apply Base Effects based on JSON properties
+        if "team_dmg_flat" in be:
+            for p in alive_pl:
+                p.add_effect("atk_flat_up", be["team_dmg_flat"], be.get("duration", 2))
+        if "heal_flat" in be:
+            t = pick_ally(players)
+            if t:
+                res.heal_amount += t.apply_heal(be["heal_flat"])
+        if "debuff_speed_mult" in be:
+            t = pick_enemy(enemies)
+            if t:
+                t.add_effect("spd_down_pct", be["debuff_speed_mult"], 2)
+        if "weather_lock_turns" in be:
+            weather_state["lock_turns"] = be["weather_lock_turns"]
+            weather_state["locked_weather"] = current_weather
 
 
 # ── small helpers used by skill functions ─────────────────────────────────────
@@ -1404,6 +1078,8 @@ def _record_atk(
         res.kill_amount += 1
         trigger_heal_on_kill(players)
     res.target_hp_after = t.hp
+    res.target_max_hp = t.max_hp
+    res.target_current_hp = t.hp + act
     res.target_debuff_count = t.debuff_count()
 
 
@@ -1411,6 +1087,8 @@ def _update_target_info(res: ActionResult, alive_en: List[Entity]):
     rem = [e for e in alive_en if not e.is_dead]
     if rem:
         res.target_hp_after = rem[0].hp
+        res.target_max_hp = rem[0].max_hp
+        res.target_current_hp = rem[0].hp
         res.target_debuff_count = rem[0].debuff_count()
 
 
@@ -1451,6 +1129,8 @@ def execute_enemy_attack(
     res.break_count = 1 if target.is_broken else 0
     res.kill_amount = 1 if kld else 0
     res.target_hp_after = target.hp
+    res.target_max_hp = target.max_hp
+    res.target_current_hp = target.hp + act
     res.target_debuff_count = target.debuff_count()
     return res
 
@@ -1464,70 +1144,267 @@ def choose_player_skill(
     actor: Entity,
     players: List[Entity],
     enemies: List[Entity],
+    weather_state: Optional[Dict] = None,
 ) -> Optional[str]:
     alive_en = [e for e in enemies if not e.is_dead]
     alive_pl = [p for p in players if not p.is_dead]
+    weather = (weather_state or {}).get("current", "Sunny")
+    pending_weather = (weather_state or {}).get("pending")
+    shared_sp = players[0].sp if players else actor.sp
 
-    usable: List[Tuple[str, float]] = []
-
-    for sid in actor.skills:
+    def is_usable(sid: str) -> bool:
         if sid not in SKILLS:
-            continue
+            return False
         sk = SKILLS[sid]
         cost = sk.get("cost", {})
         mp = cost.get("mp", 0)
 
-        # SP check
-        if actor.sp < mp:
-            continue
+        # SP check (shared pool for players)
+        if actor.is_player:
+            if shared_sp < mp:
+                return False
+        else:
+            if actor.sp < mp:
+                return False
 
         # HP current cost: skip if would die
         if cost.get("hp_current_cost_pct", 0) > 0 and actor.hp <= 1:
-            continue
+            return False
 
         # HP max cost: skip if max HP already 1
         if cost.get("hp_max_cost_pct", 0) > 0 and actor.max_hp <= 1:
-            continue
+            return False
 
-        stype = sk["type"]
+        stype = sk.get("type")
+        eff = sk.get("effect", {})
 
-        # Condition: Desperate Prayer – only if an ally is < 30%
-        if sid == "RV_HEAL_S_T2":
+        # Conditional heal check
+        if eff.get("condition") == "target_hp_pct < 0.30":
             if not any(p.hp_pct < 0.30 for p in alive_pl):
-                continue
+                return False
 
-        # Condition: Phoenix Ash – only if a player ally is dead
-        if sid == "RV_HEAL_M_T2":
+        # Revive-type skills
+        if eff.get("revive_full") or eff.get("revive_or_heal"):
             if all(not p.is_dead for p in players):
-                continue
+                return False
 
-        # Condition: CE debuffs useless if no alive enemies
+        # Condition: attack/debuff if no enemies
         if stype in ("Atk", "Debuff") and not alive_en:
-            continue
+            return False
 
-        # Weight
+        # RV blood requirement
+        if sk.get("_cls") == "RV" and eff.get("cb_required_pct", 0) > 0:
+            if actor.corrupted_blood_pct < eff.get("cb_required_pct", 0):
+                return False
+
+        return True
+
+    def pick_first(candidates: List[str]) -> Optional[str]:
+        for sid in candidates:
+            if sid in actor.skills and is_usable(sid):
+                return sid
+        return None
+
+    def pick_best(candidates: List[str]) -> Optional[str]:
+        best = None
+        best_score = (-1, -1)
+        for sid in candidates:
+            if sid not in actor.skills or not is_usable(sid):
+                continue
+            sk = SKILLS[sid]
+            tier = sk.get("tier", 0)
+            mp = sk.get("cost", {}).get("mp", 0)
+            score = (tier, mp)
+            if score > best_score:
+                best = sid
+                best_score = score
+        return best
+
+    # Determine class
+    cls = actor.char_class if actor.char_class in ("RV", "EL", "CE") else None
+    if not cls:
+        for sid in actor.skills:
+            if sid.startswith("RV_"):
+                cls = "RV"
+                break
+            if sid.startswith("EL_"):
+                cls = "EL"
+                break
+            if sid.startswith("CE_"):
+                cls = "CE"
+                break
+
+    # ── RV (Hemorrhage) pattern ──────────────────────────────────────────
+    if cls == "RV":
+        blood_pct = actor.corrupted_blood_pct
+        low_hp = actor.hp_pct < 0.15
+        any_low_hp = any(p.hp_pct < 0.30 for p in alive_pl)
+        any_dead = any(p.is_dead for p in players)
+
+        # Safety trigger
+        if low_hp and blood_pct >= 0.50:
+            sid = pick_first(["RV_ATK_S_T1_VAMPIRIC_BITE"])
+            if sid:
+                return sid
+
+        # Burst window
+        if blood_pct >= 0.50:
+            sid = pick_first(["RV_ATK_S_T3_DEATHS_DOOR", "RV_ATK_M_T3_HEMORRHAGE_WAVE"])
+            if sid:
+                return sid
+
+        # Support recovery / panic buttons
+        if any_dead:
+            sid = pick_first(["RV_HEAL_S_T3_PHOENIX_ASH"])
+            if sid:
+                return sid
+
+        if any(p.hp_pct < 0.15 for p in alive_pl):
+            sid = pick_first(["RV_BUF_S_T3_LAST_STAND"])
+            if sid:
+                return sid
+
+        if any_low_hp:
+            sid = pick_first(["RV_HEAL_S_T1_SIPHON_AURA"])
+            if sid:
+                return sid
+
+        # Support buffing
+        if any(p.corrupted_blood_pct < 0.20 for p in alive_pl):
+            sid = pick_first(["RV_BUF_S_T1_BLOOD_PACT"])
+            if sid:
+                return sid
+
+        # Opening / threshold management
+        if blood_pct < 0.20:
+            sid = pick_first(["RV_ATK_S_T1_CRIMSON_STRIKE"])
+            if sid:
+                return sid
+
+        # Team debuffing
+        if blood_pct >= 0.20:
+            sid = pick_first(["RV_DEB_M_T2_SCORCHED_EARTH"])
+            if sid:
+                return sid
+
+        # Default: highest-tier RV attack
+        rv_atk = [
+            sid for sid in actor.skills if SKILLS.get(sid, {}).get("type") == "Atk"
+        ]
+        sid = pick_best(rv_atk)
+        return sid or "PLAYER_BASIC"
+
+    # ── EL (Botanical) pattern ───────────────────────────────────────────
+    if cls == "EL":
+        stacks = actor.frenzy_stack
+        any_low_hp = any(p.hp_pct < 0.30 for p in alive_pl)
+        any_debuffed = any(p.debuff_count() > 0 for p in alive_pl)
+
+        if any_debuffed:
+            sid = pick_first(["EL_BUF_M_T3_OVERGROWTH"])
+            if sid:
+                return sid
+
+        if any_low_hp:
+            sid = pick_first(["EL_HEAL_S_T1_MORNING_DEW"])
+            if sid:
+                return sid
+
+        if stacks >= 10:
+            sid = pick_first(["EL_BUF_T_T3_JUNGLE_RESONANCE"])
+            if sid:
+                return sid
+
+        if stacks >= 6 and len(alive_en) > 1:
+            sid = pick_first(["EL_ATK_M_T2_CHAIN_BLOOM"])
+            if sid:
+                return sid
+
+        if stacks >= 6:
+            sid = pick_first(
+                ["EL_ATK_S_T3_CARNIVOROUS_BITE", "EL_ATK_S_T2_THORN_PIERCE"]
+            )
+            if sid:
+                return sid
+
+        if stacks < 2:
+            sid = pick_first(["EL_BUF_S_T1_SPROUT", "EL_BUF_S_T2_PHOTOSYNTHESIS"])
+            if sid:
+                return sid
+
+        sid = pick_first(["EL_ATK_S_T1_VINE_WHIP"])
+        if sid:
+            return sid
+
+        el_atk = [
+            sid for sid in actor.skills if SKILLS.get(sid, {}).get("type") == "Atk"
+        ]
+        sid = pick_best(el_atk)
+        return sid or "PLAYER_BASIC"
+
+    # ── CE (Seasonal) pattern ────────────────────────────────────────────
+    if cls == "CE":
         min_hp = min((p.hp_pct for p in alive_pl), default=1.0)
-        if stype == "Atk":
-            # Attack bias: heavily prefer damage dealing
-            w = 5.5
-        elif stype == "Buff":
-            w = 1.0
-        elif stype == "Debuff":
-            w = 1.5
-        elif stype == "Heal/Def":
-            # Scale heal priority with team HP
-            w = 6.0 if min_hp < 0.30 else (2.5 if min_hp < 0.55 else 0.6)
-        else:
-            w = 1.0
+        any_dead = any(p.is_dead for p in players)
 
-        usable.append((sid, w))
+        if weather == "Rainy" and (any_dead or min_hp < 0.40):
+            sid = pick_first(["CE_ATK_M_T3_MONSOON_WRATH"])
+            if sid:
+                return sid
 
-    if not usable:
-        # No affordable skill → use a free basic attack instead of wasting the turn
-        return "PLAYER_BASIC"
+        if weather == "Autumn":
+            sid = pick_first(["CE_ATK_S_T2_AUTUMN_SCYTHE"])
+            if sid:
+                return sid
 
-    ids, weights = zip(*usable)
-    return random.choices(list(ids), weights=list(weights), k=1)[0]
+        if actor.momentum > 0 and weather == "Sunny":
+            sid = pick_first(["CE_ATK_S_T3_ASPECT_OF_WILD"])
+            if sid:
+                return sid
+
+        if pending_weather == "Sunny" and weather != "Sunny":
+            sid = pick_first(["CE_ATK_S_T2_ELEMENTAL_SLASH"])
+            if sid:
+                return sid
+
+        if weather == "Sunny" and (weather_state or {}).get("lock_turns", 0) == 0:
+            sid = pick_first(["CE_BUF_T_T3_OASIS_SANCTUARY"])
+            if sid:
+                return sid
+
+        if weather != "Sunny":
+            sid = pick_first(["CE_BUF_T_T1_WEAVERS_STANCE"])
+            if sid:
+                return sid
+
+        if weather == "Rainy" and min_hp < 0.60:
+            sid = pick_first(["CE_HEAL_S_T1_HEALING_DEW"])
+            if sid:
+                return sid
+
+        # Always try to match season for bonuses
+        matching = []
+        for sid in actor.skills:
+            sk = SKILLS.get(sid)
+            if not sk or sk.get("type") != "Atk":
+                continue
+            wb = sk.get("weather_bonus", {})
+            if wb.get("trigger") == weather:
+                matching.append(sid)
+        sid = pick_best(matching)
+        if sid:
+            return sid
+
+        ce_atk = [
+            sid for sid in actor.skills if SKILLS.get(sid, {}).get("type") == "Atk"
+        ]
+        sid = pick_best(ce_atk)
+        return sid or "PLAYER_BASIC"
+
+    # Fallback: pick highest-tier usable skill or basic
+    all_usable = [sid for sid in actor.skills if is_usable(sid)]
+    sid = pick_best(all_usable)
+    return sid or "PLAYER_BASIC"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1615,6 +1492,8 @@ def build_row(
         "skill_id": res.skill_id,
         "skill_target": res.target_str,
         "target_hp": round(res.target_hp_after, 1),
+        "target_max_hp": round(res.target_max_hp, 1),
+        "target_current_hp": round(res.target_current_hp, 1),
         "target_debuff_count": res.target_debuff_count,
         "break_count": res.break_count,
         "break_damage": res.break_damage,
@@ -1624,10 +1503,16 @@ def build_row(
         "hp_used": res.hp_used,
         "sp_remain": round(actor.sp, 1),
         "hp_remain": round(actor.hp, 1),
-        "current_stack": actor.total_stack,
+        "actor_max_hp": round(actor.max_hp, 1),
+        "actor_current_hp": round(actor.hp, 1),
+        "frenzy_stack": actor.frenzy_stack,
+        "growth_stack": actor.growth_stack,
         "weather": weather,
         "heal_amount": res.heal_amount,
         "kill_amount": res.kill_amount,
+        "current_corrupt_blood": round(actor.corrupted_blood, 1),
+        "corrupt_blood_by_max_hp": round(actor.corrupted_blood_pct, 4),
+        "momentum_used": res.momentum_used,
     }
 
 
@@ -1640,14 +1525,14 @@ def simulate_wave(
     wave_num: int,
     players: List[Entity],
     enemies: List[Entity],
-    weather: str,
+    weather_state: Dict,
     session_id: str,
     player_id: str,
     combat_rows: List[Dict],
-    turn_ctr: List[int],  # [int] mutable counter shared across waves
 ) -> bool:
     """Simulate one wave. Returns True if players survive."""
-
+    tidx = 1
+    # weather_state is attached to wave_num by caller via closure
     for _rnd in range(MAX_ROUNDS_PER_WAVE):
         alive_pl = [p for p in players if not p.is_dead]
         alive_en = [e for e in enemies if not e.is_dead]
@@ -1663,12 +1548,20 @@ def simulate_wave(
         order.sort(key=lambda e: e.effective_speed(), reverse=True)
 
         for actor in order:
+            # Apply pending/locked weather at the start of each action
+            if weather_state.get("lock_turns", 0) > 0:
+                weather_state["current"] = weather_state.get(
+                    "locked_weather", weather_state.get("current", "Sunny")
+                )
+                weather_state["lock_turns"] -= 1
+            elif weather_state.get("pending"):
+                weather_state["current"] = weather_state["pending"]
+                weather_state["pending"] = None
             if actor.is_dead:
                 continue
 
             can_act = actor.try_start_action()
-            turn_ctr[0] += 1
-            tidx = turn_ctr[0]
+            # tidx = turn_ctr
 
             if not can_act:
                 skip = ActionResult()
@@ -1676,14 +1569,20 @@ def simulate_wave(
                 skip.target_str = "NONE"
                 combat_rows.append(
                     build_row(
-                        session_id, player_id, actor, wave_num, tidx, skip, weather
+                        session_id,
+                        player_id,
+                        actor,
+                        wave_num,
+                        _rnd,
+                        skip,
+                        weather_state.get("current", "Sunny"),
                     )
                 )
                 continue
 
             # ── Player action ─────────────────────────────────────────────
             if actor.is_player:
-                sid = choose_player_skill(actor, players, enemies)
+                sid = choose_player_skill(actor, players, enemies, weather_state)
                 if sid == "PLAYER_BASIC":
                     # Free basic attack (no SP cost) used when all skills unaffordable
                     res = ActionResult()
@@ -1711,7 +1610,13 @@ def simulate_wave(
                     noop.target_str = "NONE"
                     combat_rows.append(
                         build_row(
-                            session_id, player_id, actor, wave_num, tidx, noop, weather
+                            session_id,
+                            player_id,
+                            actor,
+                            wave_num,
+                            tidx,
+                            noop,
+                            weather_state.get("current", "Sunny"),
                         )
                     )
                     continue
@@ -1719,21 +1624,22 @@ def simulate_wave(
                     pass  # handled below
 
                 if sid not in ("PLAYER_BASIC",):
-                    res = execute_skill(actor, sid, players, enemies, weather)
-
-                # Acid Sap on-kill: if a marked enemy just died, give caster +3 Frenzy
-                for e in enemies:
-                    if e.is_dead and hasattr(e, "_acid_sap_actor"):
-                        src: Entity = e._acid_sap_actor  # type: ignore[attr-defined]
-                        src.frenzy_stack += 3
-                        del e._acid_sap_actor  # type: ignore[attr-defined]
+                    res = execute_skill(actor, sid, players, enemies, weather_state)
 
             # ── Enemy action ──────────────────────────────────────────────
             else:
                 res = execute_enemy_attack(actor, players)
 
             combat_rows.append(
-                build_row(session_id, player_id, actor, wave_num, tidx, res, weather)
+                build_row(
+                    session_id,
+                    player_id,
+                    actor,
+                    wave_num,
+                    tidx,
+                    res,
+                    weather_state.get("current", "Sunny"),
+                )
             )
 
             # Early termination
@@ -1741,16 +1647,18 @@ def simulate_wave(
                 return False
             if not any(e for e in enemies if not e.is_dead):
                 return True
-
         # End-of-round: DoTs + effect durations
+        tidx += 1
         for entity in players + enemies:
             if not entity.is_dead:
                 entity.tick_end_of_round()
 
-        # SP regeneration: players recover SP each round
-        for p in players:
-            if not p.is_dead:
-                p.sp = min(float(p.max_sp), p.sp + PLAYER_SP_REGEN_PER_ROUND)
+        # SP regeneration: shared SP pool recovers once per round
+        if players:
+            shared_max = _shared_sp_max(players)
+            shared_sp = players[0].sp
+            shared_sp = min(float(shared_max), shared_sp + PLAYER_SP_REGEN_PER_ROUND)
+            _set_shared_sp(players, shared_sp)
 
         if not any(p for p in players if not p.is_dead):
             return False
@@ -1792,7 +1700,7 @@ def simulate_session(
     players: List[Entity] = [p1, p2]
 
     combat_rows: List[Dict] = []
-    turn_ctr = [0]
+    turn_ctr = 1
     is_win = True
 
     for wave_num in range(1, 4):
@@ -1800,7 +1708,12 @@ def simulate_session(
             is_win = False
             break
 
-        weather = random.choice(WEATHER_LIST)
+        weather_state = {
+            "current": random.choice(WEATHER_LIST),
+            "pending": None,
+            "lock_turns": 0,
+            "locked_weather": None,
+        }
 
         if wave_num in (1, 2):
             enemies: List[Entity] = [
@@ -1834,20 +1747,30 @@ def simulate_session(
                     }
                 ]
                 p._sync_flags()
-                # Partial HP / SP recovery
+                # Partial HP recovery
                 p.hp = min(float(p.max_hp), p.hp + p.max_hp * WAVE_HP_RESTORE_PCT)
-                p.sp = min(float(p.max_sp), p.sp + p.max_sp * WAVE_SP_RESTORE_PCT)
+
+        # Shared SP recovery between waves
+        if players:
+            shared_max = _shared_sp_max(players)
+            shared_sp = players[0].sp
+            shared_sp = min(
+                float(shared_max), shared_sp + shared_max * WAVE_SP_RESTORE_PCT
+            )
+            _set_shared_sp(players, shared_sp)
 
         won = simulate_wave(
             wave_num,
             players,
             enemies,
-            weather,
+            weather_state,
             session_id,
             player_id,
             combat_rows,
-            turn_ctr,
         )
+
+        # turn_ctr += 1
+
         if not won:
             is_win = False
             break
@@ -1864,6 +1787,9 @@ def random_setup() -> Tuple[str, List[str], int, str, List[str], int]:
     """
     Returns (c1_class, c1_skills×6, c1_speed, c2_class, c2_skills×6, c2_speed).
     Speed pair sums to 100. Skills do not overlap between characters.
+
+    Character 1: ATK-only skills
+    Character 2: non-ATK skills only
     """
     c1_spd = random.randint(30, 70)
     c2_spd = 100 - c1_spd
@@ -1871,15 +1797,18 @@ def random_setup() -> Tuple[str, List[str], int, str, List[str], int]:
     c1_cls = random.choice(["RV", "EL", "CE"])
     c2_cls = random.choice(["RV", "EL", "CE"])
 
-    pool1 = list(CLASS_SKILLS[c1_cls])
+    # Character 1: ATK-only skills
+    pool1 = list(CLASS_SKILLS_BY_TYPE[c1_cls]["Atk"])
     c1_skills = random.sample(pool1, min(6, len(pool1)))
 
-    # Exclude skills already picked for char1
-    pool2 = [s for s in CLASS_SKILLS[c2_cls] if s not in c1_skills]
+    # Character 2: non-ATK skills only (no overlap with char1)
+    pool2 = [s for s in CLASS_SKILLS_BY_TYPE[c2_cls]["NonAtk"] if s not in c1_skills]
     if len(pool2) < 6:
-        # Fall back: use full pool, deduplicate best-effort
         used = set(c1_skills)
-        shuffled = random.sample(list(CLASS_SKILLS[c2_cls]), len(CLASS_SKILLS[c2_cls]))
+        shuffled = random.sample(
+            list(CLASS_SKILLS_BY_TYPE[c2_cls]["NonAtk"]),
+            len(CLASS_SKILLS_BY_TYPE[c2_cls]["NonAtk"]),
+        )
         c2_skills = []
         for s in shuffled:
             if s not in used:
@@ -1889,7 +1818,8 @@ def random_setup() -> Tuple[str, List[str], int, str, List[str], int]:
                 break
         if len(c2_skills) < 6:
             c2_skills = random.sample(
-                list(CLASS_SKILLS[c2_cls]), min(6, len(CLASS_SKILLS[c2_cls]))
+                list(CLASS_SKILLS_BY_TYPE[c2_cls]["NonAtk"]),
+                min(6, len(CLASS_SKILLS_BY_TYPE[c2_cls]["NonAtk"])),
             )
     else:
         c2_skills = random.sample(pool2, 6)
@@ -1929,6 +1859,8 @@ COMBAT_FIELDS = [
     "skill_id",
     "skill_target",
     "target_hp",
+    "target_max_hp",
+    "target_current_hp",
     "target_debuff_count",
     "break_count",
     "break_damage",
@@ -1938,10 +1870,16 @@ COMBAT_FIELDS = [
     "hp_used",
     "sp_remain",
     "hp_remain",
-    "current_stack",
+    "actor_max_hp",
+    "actor_current_hp",
+    "frenzy_stack",
+    "growth_stack",
     "weather",
     "heal_amount",
     "kill_amount",
+    "current_corrupt_blood",
+    "corrupt_blood_by_max_hp",
+    "momentum_used",
 ]
 
 SUMMARY_FIELDS = ["session_id", "player_id", "is_win"]
