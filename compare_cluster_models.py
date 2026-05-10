@@ -1,127 +1,416 @@
-import glob
-import os
+from __future__ import annotations
+
+from pathlib import Path
+from typing import cast
+
+import matplotlib
+
+matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
-from sklearn.metrics import silhouette_score
-from sklearn.preprocessing import StandardScaler
+import seaborn as sns
 
-from cluster_features import FEATURES
-
-SUMMARY_DIR = os.path.join("clustering_outputs", "summaries")
-MODEL_DIR = os.path.join("clustering_outputs", "models")
-OUTPUT_DIR = os.path.join("clustering_outputs", "comparison")
+SUMMARY_DIR = Path("model_summary")
+MODEL_DIR = Path("model")
+COMPARE_DIR = Path("model_compare")
+TOP_N = 20
 
 
-def main():
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+METRIC_COLUMNS = [
+    "rank_score",
+    "rank_silhouette",
+    "rank_davies_bouldin",
+    "calinski_harabasz",
+    "cluster_balance_score",
+    "largest_cluster_ratio",
+]
 
-    base_df = pd.read_csv("processed_post_combat.csv")
-    base_X = base_df[FEATURES].fillna(0)
-    scaler = StandardScaler()
-    base_X_scaled = scaler.fit_transform(base_X)
 
-    # Combine summaries
-    summary_files = sorted(
-        glob.glob(os.path.join(SUMMARY_DIR, "cluster_summary_*.csv"))
-    )
-    summary_frames = []
-    for path in summary_files:
-        name = os.path.splitext(os.path.basename(path))[0].replace(
-            "cluster_summary_", ""
+def _save_current_figure(path: Path) -> None:
+    plt.tight_layout()
+    plt.savefig(path, dpi=180)
+    plt.close()
+    print(f"Saved: {path}")
+
+
+def _load_ranking() -> pd.DataFrame | None:
+    metrics_path = COMPARE_DIR / "model_ranking.csv"
+    if not metrics_path.exists():
+        print("No model_ranking.csv found. Run clustering_models.py first.")
+        return None
+
+    ranking = pd.read_csv(metrics_path)
+    if "rank_silhouette" not in ranking.columns:
+        ranking["rank_silhouette"] = ranking["non_noise_silhouette"].fillna(
+            ranking["silhouette"]
         )
+    if "rank_davies_bouldin" not in ranking.columns:
+        ranking["rank_davies_bouldin"] = ranking["non_noise_davies_bouldin"].fillna(
+            ranking["davies_bouldin"]
+        )
+    if "cluster_balance_score" not in ranking.columns:
+        ranking["cluster_balance_score"] = 1.0
+    if "rank_score" not in ranking.columns:
+        ranking["rank_score"] = (
+            ranking["rank_silhouette"] * ranking["cluster_balance_score"]
+        )
+    if "family" not in ranking.columns:
+        ranking["family"] = "unknown"
+
+    return ranking
+
+
+def combine_cluster_summaries() -> None:
+    summary_frames = []
+    for path in sorted(SUMMARY_DIR.glob("cluster_summary_*.csv")):
+        model_name = path.stem.replace("cluster_summary_", "")
         df = pd.read_csv(path)
-        df.insert(0, "model", name)
+        df.insert(0, "model", model_name)
         summary_frames.append(df)
 
-    if summary_frames:
-        combined = pd.concat(summary_frames, ignore_index=True)
-        combined_path = os.path.join(OUTPUT_DIR, "combined_cluster_summaries.csv")
-        combined.to_csv(combined_path, index=False)
-        print("Saved: combined_cluster_summaries.csv")
+    if not summary_frames:
+        print(f"No cluster summaries found in {SUMMARY_DIR}")
+        return
 
-        # Feature-mean heatmap per model (stacked)
-        heatmap_df = combined.set_index(["model", "cluster"])[FEATURES]
-        heatmap_path = os.path.join(OUTPUT_DIR, "feature_means_by_model.csv")
-        heatmap_df.to_csv(heatmap_path)
-        print("Saved: feature_means_by_model.csv")
+    combined = pd.concat(summary_frames, ignore_index=True)
+    combined.to_csv(COMPARE_DIR / "combined_cluster_summaries.csv", index=False)
+    print("Saved: model_compare/combined_cluster_summaries.csv")
 
-        plt.figure(figsize=(12, 8))
-        plt.imshow(heatmap_df, aspect="auto")
-        plt.colorbar(label="Mean")
-        plt.yticks(
-            range(len(heatmap_df.index)), [f"{m}-{c}" for m, c in heatmap_df.index]
-        )
-        plt.xticks(range(len(FEATURES)), FEATURES, rotation=90)
-        plt.title("Feature Means by Model/Cluster")
-        plt.tight_layout()
-        plt_path = os.path.join(OUTPUT_DIR, "feature_means_by_model.png")
-        plt.savefig(plt_path)
-        plt.close()
-        print("Saved: feature_means_by_model.png")
-    else:
-        print("No summary files found.")
 
-    # Cluster size + silhouette comparison
-    model_files = sorted(glob.glob(os.path.join(MODEL_DIR, "clustered_*.csv")))
+def compare_cluster_sizes() -> None:
     size_frames = []
-    sil_rows = []
-    for path in model_files:
-        name = os.path.splitext(os.path.basename(path))[0].replace("clustered_", "")
+    for path in sorted(MODEL_DIR.glob("clustered_*.csv")):
+        model_name = path.stem.replace("clustered_", "")
         df = pd.read_csv(path)
-        size = df.groupby("cluster").size().reset_index(name="count")
-        size.insert(0, "model", name)
-        size_frames.append(size)
+        if "cluster" not in df.columns:
+            continue
 
-        # silhouette score
-        if "cluster" in df.columns:
-            labels = df["cluster"].values
-            if len(set(labels)) > 1:
-                score = silhouette_score(base_X_scaled, labels)
-            else:
-                score = 0.0
-            sil_rows.append({"model": name, "silhouette": score})
+        sizes = df.groupby("cluster").size().reset_index()
+        sizes.columns = ["cluster", "count"]
+        sizes.insert(0, "model", model_name)
+        size_frames.append(sizes)
 
-    if size_frames:
-        sizes = pd.concat(size_frames, ignore_index=True)
-        sizes_path = os.path.join(OUTPUT_DIR, "cluster_sizes_by_model.csv")
-        sizes.to_csv(sizes_path, index=False)
-        print("Saved: cluster_sizes_by_model.csv")
+    if not size_frames:
+        print(f"No clustered model outputs found in {MODEL_DIR}")
+        return
 
-        pivot = (
-            sizes.pivot(index="model", columns="cluster", values="count")
-            .fillna(0)
-            .sort_index()
+    all_sizes = pd.concat(size_frames, ignore_index=True)
+    all_sizes.to_csv(COMPARE_DIR / "cluster_sizes_by_model.csv", index=False)
+    print("Saved: model_compare/cluster_sizes_by_model.csv")
+
+    pivot = (
+        all_sizes.pivot(index="model", columns="cluster", values="count")
+        .fillna(0)
+        .sort_index()
+    )
+    ax = pivot.plot(kind="bar", stacked=True, figsize=(16, 7), colormap="tab20")
+    ax.set_title("Cluster Sizes by Model")
+    ax.set_xlabel("Model")
+    ax.set_ylabel("Rows")
+    ax.legend(title="Cluster", bbox_to_anchor=(1.02, 1), loc="upper left")
+    _save_current_figure(COMPARE_DIR / "cluster_sizes_by_model.png")
+
+
+def plot_sorted_metric_bars(ranking: pd.DataFrame) -> None:
+    silhouette_rank = ranking.sort_values(
+        ["rank_silhouette", "rank_davies_bouldin"],
+        ascending=[False, True],
+    )
+    silhouette_rank.to_csv(
+        COMPARE_DIR / "model_ranking_by_silhouette.csv",
+        index=False,
+    )
+
+    top_silhouette = silhouette_rank.head(TOP_N)
+    plt.figure(figsize=(16, 7))
+    sns.barplot(
+        data=top_silhouette,
+        x="model",
+        y="rank_silhouette",
+        hue="family",
+        dodge=False,
+    )
+    plt.xticks(rotation=80, ha="right")
+    plt.ylabel("Silhouette score higher is better")
+    plt.xlabel("Model")
+    plt.title(f"Top {TOP_N} Models by Silhouette Score")
+    plt.legend(title="Family", bbox_to_anchor=(1.02, 1), loc="upper left")
+    _save_current_figure(COMPARE_DIR / "silhouette_ranking.png")
+
+    dbi_rank = ranking.sort_values(
+        ["rank_davies_bouldin", "rank_silhouette"],
+        ascending=[True, False],
+    )
+    dbi_rank.to_csv(COMPARE_DIR / "model_ranking_by_dbi.csv", index=False)
+
+    top_dbi = dbi_rank.head(TOP_N)
+    plt.figure(figsize=(16, 7))
+    sns.barplot(
+        data=top_dbi,
+        x="model",
+        y="rank_davies_bouldin",
+        hue="family",
+        dodge=False,
+    )
+    plt.xticks(rotation=80, ha="right")
+    plt.ylabel("Davies-Bouldin Index lower is better")
+    plt.xlabel("Model")
+    plt.title(f"Top {TOP_N} Models by Davies-Bouldin Index")
+    plt.legend(title="Family", bbox_to_anchor=(1.02, 1), loc="upper left")
+    _save_current_figure(COMPARE_DIR / "davies_bouldin_ranking.png")
+
+    score_rank = ranking.sort_values(
+        ["rank_score", "rank_silhouette", "rank_davies_bouldin"],
+        ascending=[False, False, True],
+    )
+    top_score = score_rank.head(TOP_N)
+    plt.figure(figsize=(16, 7))
+    sns.barplot(
+        data=top_score,
+        x="model",
+        y="rank_score",
+        hue="family",
+        dodge=False,
+    )
+    plt.xticks(rotation=80, ha="right")
+    plt.ylabel("Balanced rank score silhouette × balance")
+    plt.xlabel("Model")
+    plt.title(f"Top {TOP_N} Models by Balanced Rank Score")
+    plt.legend(title="Family", bbox_to_anchor=(1.02, 1), loc="upper left")
+    _save_current_figure(COMPARE_DIR / "balanced_rank_score_top20.png")
+
+
+def plot_metric_scatter(ranking: pd.DataFrame) -> None:
+    plt.figure(figsize=(12, 8))
+    sns.scatterplot(
+        data=ranking,
+        x="rank_davies_bouldin",
+        y="rank_silhouette",
+        hue="family",
+        size="cluster_balance_score",
+        sizes=(40, 400),
+        alpha=0.8,
+    )
+    plt.xlabel("Davies-Bouldin Index lower is better")
+    plt.ylabel("Silhouette score higher is better")
+    plt.title("Model Quality Tradeoff: Silhouette vs DBI")
+    plt.legend(bbox_to_anchor=(1.02, 1), loc="upper left")
+    _save_current_figure(COMPARE_DIR / "silhouette_vs_dbi_scatter.png")
+
+
+def plot_balance_charts(ranking: pd.DataFrame) -> None:
+    top_balance = ranking.sort_values(
+        ["cluster_balance_score", "rank_silhouette"],
+        ascending=[False, False],
+    ).head(TOP_N)
+
+    plt.figure(figsize=(16, 7))
+    sns.barplot(
+        data=top_balance,
+        x="model",
+        y="cluster_balance_score",
+        hue="family",
+        dodge=False,
+    )
+    plt.xticks(rotation=80, ha="right")
+    plt.ylabel("Cluster balance score higher is better")
+    plt.xlabel("Model")
+    plt.title(f"Top {TOP_N} Models by Cluster Balance")
+    plt.legend(title="Family", bbox_to_anchor=(1.02, 1), loc="upper left")
+    _save_current_figure(COMPARE_DIR / "cluster_balance_top20.png")
+
+    top_largest = ranking.sort_values(
+        ["largest_cluster_ratio", "rank_silhouette"],
+        ascending=[True, False],
+    ).head(TOP_N)
+    plt.figure(figsize=(16, 7))
+    sns.barplot(
+        data=top_largest,
+        x="model",
+        y="largest_cluster_ratio",
+        hue="family",
+        dodge=False,
+    )
+    plt.xticks(rotation=80, ha="right")
+    plt.ylabel("Largest cluster ratio lower is better")
+    plt.xlabel("Model")
+    plt.title(f"Top {TOP_N} Models by Lowest Largest-Cluster Ratio")
+    plt.legend(title="Family", bbox_to_anchor=(1.02, 1), loc="upper left")
+    _save_current_figure(COMPARE_DIR / "largest_cluster_ratio_top20.png")
+
+
+def plot_family_comparison(ranking: pd.DataFrame) -> None:
+    best_by_family = (
+        ranking.sort_values(
+            ["rank_score", "rank_silhouette", "rank_davies_bouldin"],
+            ascending=[False, False, True],
         )
-        ax = pivot.plot(kind="bar", figsize=(10, 5))
-        ax.set_title("Cluster Sizes by Model")
-        ax.set_xlabel("Model")
-        ax.set_ylabel("Count")
-        ax.legend(title="Cluster")
-        plt.tight_layout()
-        plot_path = os.path.join(OUTPUT_DIR, "cluster_sizes_by_model.png")
-        plt.savefig(plot_path)
-        plt.close()
-        print("Saved: cluster_sizes_by_model.png")
-    else:
-        print("No clustered model files found.")
+        .groupby("family", as_index=False)
+        .head(1)
+    )
+    best_by_family.to_csv(COMPARE_DIR / "best_model_by_family.csv", index=False)
 
-    if sil_rows:
-        sil_df = pd.DataFrame(sil_rows).sort_values("model")
-        sil_path = os.path.join(OUTPUT_DIR, "silhouette_by_model.csv")
-        sil_df.to_csv(sil_path, index=False)
-        print("Saved: silhouette_by_model.csv")
+    long_metrics = best_by_family.melt(
+        id_vars=["model", "family"],
+        value_vars=[
+            "rank_score",
+            "rank_silhouette",
+            "cluster_balance_score",
+        ],
+        var_name="metric",
+        value_name="value",
+    )
+    plt.figure(figsize=(13, 7))
+    sns.barplot(data=long_metrics, x="family", y="value", hue="metric")
+    plt.xticks(rotation=30, ha="right")
+    plt.ylabel("Score")
+    plt.xlabel("Model family")
+    plt.title("Best Model per Family: Score Comparison")
+    plt.legend(title="Metric", bbox_to_anchor=(1.02, 1), loc="upper left")
+    _save_current_figure(COMPARE_DIR / "best_model_by_family_scores.png")
 
-        ax = sil_df.plot(
-            x="model", y="silhouette", kind="bar", legend=False, figsize=(8, 4)
+    plt.figure(figsize=(13, 7))
+    sns.barplot(
+        data=best_by_family,
+        x="family",
+        y="rank_davies_bouldin",
+        hue="family",
+        dodge=False,
+    )
+    plt.xticks(rotation=30, ha="right")
+    plt.ylabel("DBI lower is better")
+    plt.xlabel("Model family")
+    plt.title("Best Model per Family: DBI")
+    plt.legend([], [], frameon=False)
+    _save_current_figure(COMPARE_DIR / "best_model_by_family_dbi.png")
+
+
+def plot_metric_heatmaps(ranking: pd.DataFrame) -> None:
+    available_metrics = [col for col in METRIC_COLUMNS if col in ranking.columns]
+    top_models = ranking.sort_values(
+        ["rank_score", "rank_silhouette"],
+        ascending=[False, False],
+    ).head(TOP_N)
+
+    heatmap_df = top_models.set_index("model")[available_metrics].copy()
+    heatmap_std = cast(pd.Series, heatmap_df.std(ddof=0))
+    heatmap_std = heatmap_std.mask(heatmap_std == 0, 1)
+    heatmap_z = (heatmap_df - heatmap_df.mean()) / heatmap_std
+    plt.figure(figsize=(12, 9))
+    sns.heatmap(heatmap_z, cmap="vlag", center=0, linewidths=0.4)
+    plt.title(f"Top {TOP_N} Models Metric Heatmap z-score normalized")
+    plt.xlabel("Metric")
+    plt.ylabel("Model")
+    _save_current_figure(COMPARE_DIR / "top_models_metric_heatmap.png")
+
+    corr_cols = [
+        col
+        for col in available_metrics
+        if ranking[col].notna().sum() > 1 and ranking[col].nunique(dropna=True) > 1
+    ]
+    if len(corr_cols) >= 2:
+        plt.figure(figsize=(9, 7))
+        sns.heatmap(
+            cast(pd.DataFrame, ranking[corr_cols]).corr(),
+            annot=True,
+            fmt=".2f",
+            cmap="coolwarm",
+            center=0,
+            linewidths=0.5,
         )
-        ax.set_title("Silhouette Score by Model")
-        ax.set_ylabel("Silhouette")
-        plt.tight_layout()
-        sil_plot = os.path.join(OUTPUT_DIR, "silhouette_by_model.png")
-        plt.savefig(sil_plot)
-        plt.close()
-        print("Saved: silhouette_by_model.png")
+        plt.title("Metric Correlation Heatmap")
+        _save_current_figure(COMPARE_DIR / "metric_correlation_heatmap.png")
+
+
+def plot_cluster_percentage_for_top_models(ranking: pd.DataFrame) -> None:
+    sizes_path = COMPARE_DIR / "cluster_sizes_by_model.csv"
+    if not sizes_path.exists():
+        return
+
+    sizes = pd.read_csv(sizes_path)
+    top_models = ranking.sort_values(
+        ["rank_score", "rank_silhouette"],
+        ascending=[False, False],
+    )["model"].head(TOP_N)
+    sizes = sizes[sizes["model"].isin(top_models)].copy()
+    if sizes.empty:
+        return
+
+    sizes["percent"] = sizes.groupby("model")["count"].transform(lambda s: s / s.sum())
+    pivot = sizes.pivot(index="model", columns="cluster", values="percent").fillna(0)
+    pivot = pivot.loc[[model for model in top_models if model in pivot.index]]
+
+    ax = pivot.plot(kind="bar", stacked=True, figsize=(16, 7), colormap="tab20")
+    ax.set_title(f"Cluster Percentage Distribution for Top {TOP_N} Models")
+    ax.set_xlabel("Model")
+    ax.set_ylabel("Cluster percentage")
+    ax.legend(title="Cluster", bbox_to_anchor=(1.02, 1), loc="upper left")
+    _save_current_figure(COMPARE_DIR / "top_models_cluster_percentage.png")
+
+
+def plot_best_model_feature_heatmap(ranking: pd.DataFrame) -> None:
+    combined_path = COMPARE_DIR / "combined_cluster_summaries.csv"
+    if not combined_path.exists():
+        return
+
+    combined = pd.read_csv(combined_path)
+    if (
+        combined.empty
+        or "model" not in combined.columns
+        or "cluster" not in combined.columns
+    ):
+        return
+
+    best_model = ranking.sort_values(
+        ["rank_score", "rank_silhouette"],
+        ascending=[False, False],
+    ).iloc[0]["model"]
+    best_summary = combined[combined["model"] == best_model].copy()
+    if best_summary.empty:
+        return
+
+    excluded = {"model", "cluster", "row_count"}
+    feature_cols = [
+        col
+        for col in best_summary.select_dtypes(include=[np.number]).columns
+        if col not in excluded
+    ]
+    if not feature_cols:
+        return
+
+    heatmap_df = best_summary.set_index("cluster")[feature_cols]
+    heatmap_std = cast(pd.Series, heatmap_df.std(ddof=0))
+    heatmap_std = heatmap_std.mask(heatmap_std == 0, 1)
+    heatmap_z = (heatmap_df - heatmap_df.mean()) / heatmap_std
+    plt.figure(figsize=(max(14, len(feature_cols) * 0.45), 5))
+    sns.heatmap(heatmap_z, cmap="vlag", center=0, linewidths=0.4)
+    plt.title(f"Best Model Cluster Feature Heatmap: {best_model}")
+    plt.xlabel("Feature z-score within selected model")
+    plt.ylabel("Cluster")
+    _save_current_figure(COMPARE_DIR / "best_model_cluster_feature_heatmap.png")
+
+
+def plot_existing_metrics() -> None:
+    ranking = _load_ranking()
+    if ranking is None:
+        return
+
+    plot_sorted_metric_bars(ranking)
+    plot_metric_scatter(ranking)
+    plot_balance_charts(ranking)
+    plot_family_comparison(ranking)
+    plot_metric_heatmaps(ranking)
+    plot_cluster_percentage_for_top_models(ranking)
+    plot_best_model_feature_heatmap(ranking)
+
+
+def main() -> None:
+    COMPARE_DIR.mkdir(parents=True, exist_ok=True)
+    combine_cluster_summaries()
+    compare_cluster_sizes()
+    plot_existing_metrics()
 
 
 if __name__ == "__main__":

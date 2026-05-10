@@ -9,3 +9,10 @@ wheels/
 # Virtual environments
 .venv
 .csv
+
+# Generated clustering/model artifacts
+model/
+model_summary/
+model_compare/
+*.pkl
+*.joblib

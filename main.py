@@ -1,7 +1,7 @@
 import subprocess
 
-import classification as clf
 import cleaned_3 as cl
+import clustering_models as cluster_models
 import simulate_4 as sim
 
 
@@ -17,4 +17,4 @@ def run_cluster_script(script_name: str):
 if __name__ == "__main__":
     sim.main()
     cl.run_pipeline()
-    clf.main()
+    cluster_models.main()
